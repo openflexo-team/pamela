@@ -48,6 +48,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -140,6 +141,9 @@ public class ValidationReport implements HasPropertyChangeSupport {
 			if (object instanceof HasPropertyChangeSupport) {
 				((HasPropertyChangeSupport) object).getPropertyChangeSupport().removePropertyChangeListener(this);
 			}
+			if (nodes.get(object) == this) {
+				nodes.remove(object);
+			}
 			clear();
 			for (ValidationNode<?> childNode : new ArrayList<>(childNodes)) {
 				childNode.delete();
@@ -218,10 +222,12 @@ public class ValidationReport implements HasPropertyChangeSupport {
 			}
 
 			if (childrenToRemove.size() > 0) {
-				// Some children are no more existant, remove them
+				// Some children are no more existant, remove them; deleting a node stops it and its issues listening to their objects,
+				// which may live on elsewhere (PAMELA-D-10)
 				for (ValidationNode childToRemove : childrenToRemove) {
 					childNodes.remove(childToRemove);
 					nodes.remove(childToRemove.getObject());
+					childToRemove.delete();
 					childrenWereModified = true;
 				}
 			}
@@ -434,6 +440,8 @@ public class ValidationReport implements HasPropertyChangeSupport {
 				for (ValidationIssue<?, ? super V> anIssue : ((CompoundIssue<?, ? super V>) issue).getContainedIssues()) {
 					addToValidationIssues(anIssue);
 				}
+				// Only its contained issues are registered: the compound itself never leaves the report, so it must not listen (PAMELA-D-10)
+				issue.stopListening();
 			}
 			else {
 				internallyRegisterIssue(issue);
@@ -445,6 +453,7 @@ public class ValidationReport implements HasPropertyChangeSupport {
 				for (ValidationIssue<?, ?> anIssue : ((CompoundIssue<?, ?>) issue).getContainedIssues()) {
 					removeFromValidationIssues(anIssue);
 				}
+				issue.stopListening();
 			}
 			else {
 				internallyUnregisterIssue(issue);
@@ -454,6 +463,8 @@ public class ValidationReport implements HasPropertyChangeSupport {
 		private void internallyRegisterIssue(ValidationIssue<?, ? super V> issue) {
 			// System.out.println("Registering in " + object + " issue > " + issue);
 			issue.setValidationReport(ValidationReport.this);
+			// An issue listens to its object while it is in a report (PAMELA-D-10)
+			issue.startListening();
 			if (issue instanceof InformationIssue) {
 				infoIssues.add((InformationIssue<?, ? super V>) issue);
 			}
@@ -476,6 +487,9 @@ public class ValidationReport implements HasPropertyChangeSupport {
 			if (issue instanceof ValidationError) {
 				errors.remove(issue);
 			}
+			// A removed issue stops listening to its object, but stays usable: a caller may apply its fix proposals or add it again, as
+			// the FML editor does with the issues of the semantic analysis (PAMELA-D-10)
+			issue.stopListening();
 		}
 
 		public String debug(int indent) {
@@ -729,6 +743,72 @@ public class ValidationReport implements HasPropertyChangeSupport {
 			sb.append(issue.toString() + "\n");
 		}
 		return sb.toString();
+	}
+
+	/**
+	 * Apply a fix proposal to each of the given issues ("fix all"). Each fix revalidates its object, which replaces the issues of that
+	 * object: the issue fixed is the one currently in this report for the same object and rule, not the given one, and an issue whose
+	 * problem an earlier fix solved is skipped (PAMELA-D-11)
+	 * 
+	 * @param issues
+	 *            the issues to fix, as they were shown to the user
+	 * @param preferredProposalClass
+	 *            when an issue has several fix proposals, the class of the one to apply (the first proposal otherwise); may be null
+	 * @return the number of fix proposals applied
+	 */
+	public int applyFixes(Collection<? extends ValidationIssue<?, ?>> issues, Class<?> preferredProposalClass) {
+		// What to fix: the object and the rule of each issue, since a revalidation replaces the issue objects
+		List<ProblemIssue<?, ?>> toFix = new ArrayList<>();
+		for (ValidationIssue<?, ?> issue : new ArrayList<>(issues)) {
+			if (issue instanceof ProblemIssue) {
+				toFix.add((ProblemIssue<?, ?>) issue);
+			}
+		}
+		int applied = 0;
+		for (ProblemIssue<?, ?> issue : toFix) {
+			ProblemIssue<?, ?> current = currentIssue(issue);
+			if (current == null) {
+				continue;
+			}
+			FixProposal<?, ?> proposal = chooseProposal(current, preferredProposalClass);
+			if (proposal != null) {
+				proposal.apply(true);
+				applied++;
+			}
+		}
+		return applied;
+	}
+
+	/**
+	 * The issue currently in this report that stands for the given one: itself if it is still there, otherwise an issue of the same
+	 * object, rule and message; null when its problem is solved
+	 */
+	private ProblemIssue<?, ?> currentIssue(ProblemIssue<?, ?> issue) {
+		if (issue.getValidationReport() == this) {
+			return issue;
+		}
+		for (ValidationIssue<?, ?> candidate : issuesRegarding(issue.getValidable())) {
+			if (candidate instanceof ProblemIssue && ((ProblemIssue<?, ?>) candidate).getValidationRule() == issue.getValidationRule()
+					&& Objects.equals(candidate.getMessage(), issue.getMessage())) {
+				return (ProblemIssue<?, ?>) candidate;
+			}
+		}
+		return null;
+	}
+
+	private static FixProposal<?, ?> chooseProposal(ProblemIssue<?, ?> issue, Class<?> preferredProposalClass) {
+		List<? extends FixProposal<?, ?>> proposals = issue.getFixProposals();
+		if (proposals.isEmpty()) {
+			return null;
+		}
+		if (preferredProposalClass != null) {
+			for (FixProposal<?, ?> proposal : proposals) {
+				if (preferredProposalClass.isInstance(proposal)) {
+					return proposal;
+				}
+			}
+		}
+		return proposals.get(0);
 	}
 
 	public void delete() {

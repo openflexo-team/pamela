@@ -67,13 +67,42 @@ public abstract class ValidationIssue<R extends ValidationRule<R, V>, V extends 
 
 	private final PropertyChangeSupport pcSupport;
 
+	// Whether this issue listens to its object (to delete itself when the object is deleted)
+	private boolean listening = false;
+
 	public ValidationIssue(V anObject, String aMessage) {
 		validable = anObject;
 		message = aMessage;
 		pcSupport = new PropertyChangeSupport(this);
 		if (validable instanceof HasPropertyChangeSupport) {
 			((HasPropertyChangeSupport) validable).getPropertyChangeSupport().addPropertyChangeListener(this);
+			listening = true;
 		}
+	}
+
+	/**
+	 * Listen again to the object of this issue: called by a {@link ValidationReport} when the issue is added to it (PAMELA-D-10)
+	 */
+	protected void startListening() {
+		if (!listening && validable instanceof HasPropertyChangeSupport) {
+			((HasPropertyChangeSupport) validable).getPropertyChangeSupport().addPropertyChangeListener(this);
+			listening = true;
+		}
+	}
+
+	/**
+	 * Stop listening to the object of this issue: called by a {@link ValidationReport} when the issue is removed from it, and by
+	 * {@link #delete()}. The issue stays usable (its rule and fix proposals are kept) and may be added again (PAMELA-D-10)
+	 */
+	protected void stopListening() {
+		if (listening && validable instanceof HasPropertyChangeSupport) {
+			((HasPropertyChangeSupport) validable).getPropertyChangeSupport().removePropertyChangeListener(this);
+		}
+		listening = false;
+	}
+
+	protected boolean isListening() {
+		return listening;
 	}
 
 	@Override
@@ -135,9 +164,7 @@ public abstract class ValidationIssue<R extends ValidationRule<R, V>, V extends 
 	}
 
 	public void delete() {
-		if (validable instanceof HasPropertyChangeSupport) {
-			((HasPropertyChangeSupport) validable).getPropertyChangeSupport().removePropertyChangeListener(this);
-		}
+		stopListening();
 		if (getPropertyChangeSupport() != null) {
 			getPropertyChangeSupport().firePropertyChange(DELETED_PROPERTY, this, null);
 		}

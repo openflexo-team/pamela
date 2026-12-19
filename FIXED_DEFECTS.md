@@ -140,3 +140,56 @@ both calls. Every later `set(null)` of that property was then taken for a loop.
 
 **Fix.** `set()` keeps the entry of an enclosing set() of the same property and restores it when it ends (`try`/`finally`), so that no
 entry outlives the set() that scheduled it. The loop guard inside a set() is unchanged.
+
+### PAMELA-D-10 — A revalidated report leaves its former issues listening to the validated objects  ·  `DONE`
+
+**GitHub:** [openflexo-team/pamela#20](https://github.com/openflexo-team/pamela/issues/20)
+
+**Symptom (found 2026-12-18, CORE-D-108).** Every revalidation of a `ValidationReport` adds property-change listeners to the objects it
+validates, and they are never removed: one per issue found by the previous validation, plus one on the root object when the report was
+successful (the "consistency check ok" information). A report revalidated at each edit, as the integrated FML editor and the FML
+language server do, makes the listeners of a unit pile up.
+
+**Verified.** Found by `TestFMLWorkspaceAnalyses.repeatedAnalysesLeaveNothingBehind` (openflexo-core, fml-lsp) once the validation
+warnings of CORE-D-108 were removed: the unit, with no issue left, gets the success information, and its listeners went from 3 after two
+analyses to 11 after ten. Before, the leak was on the concepts, where that test does not count. `LibraryTest.testRevalidationLeavesNoListener`
+(pamela-core) fails without the fix.
+
+**How to reproduce.** Validate an object with an error, call `revalidate()` five times: the object has five more listeners.
+
+**Cause.** A `ValidationIssue` listens to its object from its construction, to delete itself when the object is deleted. A revalidation
+clears the issues of each node (`ValidationNode.clear`, `internallyUnregisterIssue`) and creates new ones, but the former issues were only
+taken out of the lists of the node, so they kept listening. Two more leaks of the same kind: a `CompoundIssue` is never registered itself
+(only the issues it contains are), so it listened for ever; a node dropped because its object left the model (`_updateChildren`) was taken
+out of the tree without being deleted, and kept listening to that object. `ProblemIssue.delete()` also forgot the listeners it puts on its
+related objects.
+
+**Fix.** An issue listens to its object (and a `ProblemIssue` to its related objects) while it is in a report: it starts when the report
+registers it and stops when the report removes it. A removed issue is not deleted: it keeps its rule and its fix proposals, because callers
+reuse it (the FML editor removes the issues of the semantic analysis, revalidates, then adds the same issues again). A compound issue stops listening once its
+contained issues are registered. A dropped node is deleted, which also removes it from the index of the report. Tests:
+`LibraryTest.testRevalidationLeavesNoListener` and `testRemovedIssuesAndDroppedNodesStopListening` (pamela-core), both failing without the
+fix.
+
+### PAMELA-D-11 — "Fix all" fails once the first fix has revalidated the objects of the next issues  ·  `DONE`
+
+**GitHub:** [openflexo-team/pamela#21](https://github.com/openflexo-team/pamela/issues/21)
+
+**Symptom (found 2026-12-18, review of PAMELA-D-10).** "Fix all" of the validation dialog of GINA applies, one after the other, the first fix
+proposal of every issue shown. Each fix revalidates its object (and the objects it contains), which replaces their issues: the next issues of
+the list are no longer in the report, and their fix failed with a `NullPointerException` in `FixProposal.apply`, after its action had run
+but without revalidating. With several proposals on one issue, "fix all" also failed on `fixProposal.getClass()` (no proposal selected).
+
+**Verified.** A probe of the review: a fix applied to an issue that a revalidation has replaced throws the `NullPointerException`.
+`LibraryTest.testFixAllAfterARevalidation` (pamela-core) reproduces "fix all" on a library without name (whose fix revalidates the books)
+and a book without ISBN.
+
+**How to reproduce.** Validate an object with two fixable issues, one on an object that contains the other; "fix all".
+
+**Cause.** `FixProposal.apply` reads the report of its issue, which a revalidation sets to null; the loop of
+`ValidationFIBController.fixIssues` (gina-swing-editor) iterated over the issues as shown before the first fix.
+
+**Fix.** `ValidationReport.applyFixes(issues, preferredProposalClass)` applies "fix all": for each issue shown, it fixes the issue now in the
+report for the same object, rule and message (the issue itself when it is still there), and skips it when an earlier fix solved its problem;
+`ValidationFIBController.fixIssues` delegates to it. `FixProposal.apply` on an issue that is no longer in a report does nothing and logs a
+warning, rather than applying a fix whose problem may be solved already.

@@ -91,6 +91,12 @@ public abstract class FixProposal<R extends ValidationRule<R, V>, V extends Vali
 			return;
 		}
 		ValidationReport validationReport = getProblemIssue().getValidationReport();
+		if (validationReport == null) {
+			// The issue is no longer in a report: a revalidation replaced it, maybe because an earlier fix solved its problem. Applying its
+			// fix could do the work twice; ValidationReport.applyFixes(...) applies the fixes of the current issues instead (PAMELA-D-11)
+			logger.warning("Fix proposal " + getMessage() + " not applied: its issue is no longer in a validation report");
+			return;
+		}
 		fixAction();
 		if (revalidateAfterFixing) {
 			getProblemIssue().revalidateAfterFixing();

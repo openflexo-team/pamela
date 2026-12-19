@@ -86,8 +86,40 @@ public abstract class ProblemIssue<R extends ValidationRule<R, V>, V extends Val
 		}
 	}
 
+	/**
+	 * Listen again to the related objects too (PAMELA-D-10)
+	 */
+	@Override
+	protected void startListening() {
+		boolean wasListening = isListening();
+		super.startListening();
+		if (!wasListening && isListening() && relatedValidableObjects != null) {
+			for (Validable relatedValidable : relatedValidableObjects) {
+				if (relatedValidable instanceof HasPropertyChangeSupport) {
+					((HasPropertyChangeSupport) relatedValidable).getPropertyChangeSupport().addPropertyChangeListener(this);
+				}
+			}
+		}
+	}
+
+	/**
+	 * Stop listening to the related objects too (PAMELA-D-10)
+	 */
+	@Override
+	protected void stopListening() {
+		if (isListening() && relatedValidableObjects != null) {
+			for (Validable relatedValidable : relatedValidableObjects) {
+				if (relatedValidable instanceof HasPropertyChangeSupport) {
+					((HasPropertyChangeSupport) relatedValidable).getPropertyChangeSupport().removePropertyChangeListener(this);
+				}
+			}
+		}
+		super.stopListening();
+	}
+
 	@Override
 	public void delete() {
+		stopListening();
 		relatedValidableObjects.clear();
 		fixProposals.clear();
 		validationRule = null;
@@ -132,7 +164,7 @@ public abstract class ProblemIssue<R extends ValidationRule<R, V>, V extends Val
 
 	public void addToRelatedValidableObjects(Validable relatedValidable) {
 		relatedValidableObjects.add(relatedValidable);
-		if (relatedValidable instanceof HasPropertyChangeSupport) {
+		if (isListening() && relatedValidable instanceof HasPropertyChangeSupport) {
 			((HasPropertyChangeSupport) relatedValidable).getPropertyChangeSupport().addPropertyChangeListener(this);
 		}
 		getPropertyChangeSupport().firePropertyChange(RELATED_VALIDABLES_PROPERTY, null, relatedValidable);
