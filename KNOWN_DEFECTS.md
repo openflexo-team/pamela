@@ -52,3 +52,30 @@ no issue in the report.
 
 **Lead.** Adopt the existing node in the new parent (re-parent it) instead of creating a new one, or create the node of the new parent when
 the indexed one belongs to another parent.
+
+### PAMELA-D-14 — Updating an object from another version of itself may overflow the stack  ·  `TODO`
+
+**Symptom (found 2026-12-22, FML language server).** Opening `Formose.fml` (formod) gives no diagnostic: `updateWith` ends on a
+`StackOverflowError`, whose stack repeats `CompareAndMergeUtils.getDistance` → `getDistanceBetweenListValues` → `match` →
+`bruteForceMatch` → `getBestMatch` → `getDistanceBetweenValues`. The error was lost silently until CORE-F-45, which reports it in the document.
+
+**Verified.** Reproduced on the server without technology adapter, before and after CORE-F-45. Not tried with the adapters this unit uses
+(REST, docx), whose absence leaves many unresolved objects, nor in the integrated editor, which uses the same update.
+
+**How to reproduce.** Start `fml-lsp` on a folder holding `formod/formod-rc`, open `Formose.fml/Formose.fml`.
+
+**Lead.** The distance follows the references of the objects from one to the next. Not examined: whether `visitedObjects` lets a cycle
+through, or the graph is only deep.
+
+### PAMELA-D-15 — Updating an object fails on a value that the model factory does not know  ·  `TODO`
+
+**Symptom (found 2026-12-23, FML language server).** Opening `Mapping.fml` (city-mapping) or the `DiagramSpecification.fml` units of
+integration-tests-rc gives "Internal error of the FML language server". `updateWith` ends on a `NullPointerException` at
+`CompareAndMergeUtils.getDistance` (line 590): `source` is null.
+
+**Verified.** Reproduced with the adapters these units use (diagram, EMF, OWL) on the classpath, opened during the load of the workspace or
+after it. `BPMNModel.fml` and `ProcessDiagram.fml` (bpmn-modeler) fail too, their stack was not read. Not tried in the integrated editor,
+which uses the same update.
+
+**Lead.** `getDistanceBetweenValues` asks the factory for the handler of the value; it is null for an object of another factory. The test
+made for the opposite object (`oppositeObjectHandler == null` gives a distance of 1) is missing for the source.
