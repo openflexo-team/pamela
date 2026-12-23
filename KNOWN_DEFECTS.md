@@ -55,6 +55,8 @@ the indexed one belongs to another parent.
 
 ### PAMELA-D-14 — Updating an object from another version of itself may overflow the stack  ·  `TODO`
 
+**GitHub:** [openflexo-team/pamela#26](https://github.com/openflexo-team/pamela/issues/26)
+
 **Symptom (found 2026-12-22, FML language server).** Opening `Formose.fml` (formod) gives no diagnostic: `updateWith` ends on a
 `StackOverflowError`, whose stack repeats `CompareAndMergeUtils.getDistance` → `getDistanceBetweenListValues` → `match` →
 `bruteForceMatch` → `getBestMatch` → `getDistanceBetweenValues`. The error was lost silently until CORE-F-45, which reports it in the document.
@@ -68,6 +70,8 @@ the indexed one belongs to another parent.
 through, or the graph is only deep.
 
 ### PAMELA-D-15 — Updating an object fails on a value that the model factory does not know  ·  `TODO`
+
+**GitHub:** [openflexo-team/pamela#27](https://github.com/openflexo-team/pamela/issues/27)
 
 **Symptom (found 2026-12-23, FML language server).** Opening `Mapping.fml` (city-mapping) or the `DiagramSpecification.fml` units of
 integration-tests-rc gives "Internal error of the FML language server". `updateWith` ends on a `NullPointerException` at
