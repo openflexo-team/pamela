@@ -179,8 +179,9 @@ public class CompareAndMergeUtils {
 											// Cycle detected
 										}
 										else {
-											if (!updateWith(source.getModelFactory().getHandler(singleValue), oppositeValue,
-													mappedObjects)) {
+											ProxyMethodHandler<Object> valueHandler = source.getModelFactory().getHandler(singleValue);
+											// No handler: a plain Java object, that cannot be updated (PAMELA-D-15)
+											if (valueHandler == null || !updateWith(valueHandler, oppositeValue, mappedObjects)) {
 												// updateWith() failed: we have to invoke setter
 												source.invokeSetter(p, oppositeValue);
 											}
@@ -216,7 +217,11 @@ public class CompareAndMergeUtils {
 									// System.out.println("Cycle detected, abort");
 								}
 								else {
-									updateWith(source.getModelFactory().getHandler(o1), o2, mappedObjects/*, outsideReferences*/);
+									ProxyMethodHandler<Object> valueHandler = source.getModelFactory().getHandler(o1);
+									// No handler: a plain Java object, matched because it is equal to the other one (PAMELA-D-15)
+									if (valueHandler != null) {
+										updateWith(valueHandler, o2, mappedObjects/*, outsideReferences*/);
+									}
 								}
 							}
 							// Store desired index
@@ -379,7 +384,7 @@ public class CompareAndMergeUtils {
 	 * @return
 	 */
 	private static ListMatching match(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2) {
-		ListMatching returned = bruteForceMatch(source, l1, l2, new HashMap<>());
+		ListMatching returned = bruteForceMatch(source, l1, l2, new HashMap<>(), new Comparison());
 		// System.out.println("MATCHING :\n" + returned);
 		return returned;
 	}
@@ -391,9 +396,10 @@ public class CompareAndMergeUtils {
 	 * @param l2
 	 * @return
 	 */
-	private static ListMatching match(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2, Map<Object, Object> visitedObjects) {
+	private static ListMatching match(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2, Map<Object, Object> visitedObjects,
+			Comparison comparison) {
 
-		ListMatching returned = bruteForceMatch(source, l1, l2, new HashMap<>(visitedObjects));
+		ListMatching returned = bruteForceMatch(source, l1, l2, new HashMap<>(visitedObjects), comparison);
 		// System.out.println("MATCHING :\n" + returned);
 		return returned;
 	}
@@ -406,14 +412,14 @@ public class CompareAndMergeUtils {
 	 * @return
 	 */
 	private static ListMatching bruteForceMatch(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2,
-			Map<Object, Object> mappedObjects) {
+			Map<Object, Object> mappedObjects, Comparison comparison) {
 		ListMatching returned = new ListMatching();
 
 		List<Object> list1 = new ArrayList<>(l1);
 		List<Object> list2 = new ArrayList<>(l2);
 
 		while (list1.size() > 0 && list2.size() > 0) {
-			Matched matched = getBestMatch(source, list1, list2, mappedObjects);
+			Matched matched = getBestMatch(source, list1, list2, mappedObjects, comparison);
 			if (matched == null) {
 				break;
 			}
@@ -469,7 +475,8 @@ public class CompareAndMergeUtils {
 	 * @param l2
 	 * @return
 	 */
-	private static Matched getBestMatch(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2, Map<Object, Object> mappedObject) {
+	private static Matched getBestMatch(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2, Map<Object, Object> mappedObject,
+			Comparison comparison) {
 		Matched returned = null;
 		double bestDistance = 0.7; // Double.POSITIVE_INFINITY;
 		int m1 = 0, m2 = 0;
@@ -479,10 +486,10 @@ public class CompareAndMergeUtils {
 				Object o2 = l2.get(j);
 				if (o1 instanceof AccessibleProxyObject && o2 instanceof AccessibleProxyObject) {
 					ProxyMethodHandler<?> h1 = source.getModelFactory().getHandler(o1);
-					ProxyMethodHandler<?> h2 = source.getModelFactory().getHandler(o1);
-					if (h1.getModelEntity() == h2.getModelEntity()) {
-						// Matching is possible only for exact same type
-						double d = getDistanceBetweenValues(source, o1, o2, mappedObject);
+					ProxyMethodHandler<?> h2 = source.getModelFactory().getHandler(o2);
+					if (h1 == null ? h2 == null : h2 != null && h1.getModelEntity() == h2.getModelEntity()) {
+						// Matching is possible only for exact same type (two plain Java objects match when they are equal)
+						double d = getDistanceBetweenValues(source, o1, o2, mappedObject, comparison);
 						if (d < bestDistance) {
 							returned = new Matched(i, j);
 							bestDistance = d;
@@ -527,7 +534,8 @@ public class CompareAndMergeUtils {
 		return returned;
 	}
 
-	private static double getDistanceBetweenValues(ProxyMethodHandler<?> source, Object v1, Object v2, Map<Object, Object> visitedObjects) {
+	private static double getDistanceBetweenValues(ProxyMethodHandler<?> source, Object v1, Object v2, Map<Object, Object> visitedObjects,
+			Comparison comparison) {
 		if (v1 == null) {
 			return (v2 == null ? 0.0 : 1.0);
 		}
@@ -548,7 +556,26 @@ public class CompareAndMergeUtils {
 		if (v1 instanceof AccessibleProxyObject && v2 instanceof AccessibleProxyObject) {
 			ProxyMethodHandler<?> handler = source.getModelFactory().getHandler(v1);
 			// System.out.println("Distance between " + handler.getObject() + " and " + v2 + " visited=" + visitedObjects);
-			return getDistance(handler, v2, visitedObjects);
+			if (handler == null) {
+				// A plain Java object, not a PAMELA instance: it has no property to compare, and it is not equal to the other one (PAMELA-D-15)
+				return 1.0;
+			}
+			ComparedPair pair = new ComparedPair(v1, v2);
+			Double knownDistance = comparison.distances.get(pair);
+			if (knownDistance != null) {
+				return knownDistance;
+			}
+			if (!comparison.inProgress.add(pair)) {
+				// Cycle detected, don't go further: no difference found on that path
+				return 0.0;
+			}
+			try {
+				double distance = getDistance(handler, v2, visitedObjects, comparison);
+				comparison.distances.put(pair, distance);
+				return distance;
+			} finally {
+				comparison.inProgress.remove(pair);
+			}
 		}
 		return 1.0;
 	}
@@ -576,7 +603,7 @@ public class CompareAndMergeUtils {
 	 * @return
 	 */
 	public static <I> double getDistance(ProxyMethodHandler<I> source, Object obj) {
-		return getDistance(source, obj, new HashMap<>());
+		return getDistance(source, obj, new HashMap<>(), new Comparison());
 	}
 
 	/**
@@ -586,7 +613,7 @@ public class CompareAndMergeUtils {
 	 * @param object
 	 * @return
 	 */
-	private static <I> double getDistance(ProxyMethodHandler<I> source, Object obj, Map visitedObjects) {
+	private static <I> double getDistance(ProxyMethodHandler<I> source, Object obj, Map visitedObjects, Comparison comparison) {
 		if (source.getObject() == obj) {
 			return 0.0;
 		}
@@ -634,13 +661,14 @@ public class CompareAndMergeUtils {
 							System.out.println("SINGLE Property " + p.getPropertyIdentifier() + " ponderation=" + propertyPonderation);
 						}
 
-						if (visitedObjects.get(singleValue) == oppositeValue) {
+						if (visitedObjects.get(singleValue) == oppositeValue || comparison.isInProgress(singleValue, oppositeValue)) {
 							// Cycle detected, don't go further
 						}
 						else if (singleValue != null || oppositeValue != null) {
 							totalPonderation += propertyPonderation;
 							if (!isEqual(singleValue, oppositeValue)) {
-								double valueDistance = getDistanceBetweenValues(source, singleValue, oppositeValue, visitedObjects);
+								double valueDistance = getDistanceBetweenValues(source, singleValue, oppositeValue, visitedObjects,
+											comparison);
 								distance = distance + valueDistance * propertyPonderation;
 								// System.out.println("Property " + p.getPropertyIdentifier() + " distance=" + valueDistance + "
 								// ponderation="
@@ -680,7 +708,8 @@ public class CompareAndMergeUtils {
 							if ((values != null && values.size() > 0) || (oppositeValues != null && oppositeValues.size() > 0)) {
 								totalPonderation += propertyPonderation;
 								if (!isEqual(values, oppositeValues)) {
-									double valueDistance = getDistanceBetweenListValues(source, values, oppositeValues, visitedObjects);
+									double valueDistance = getDistanceBetweenListValues(source, values, oppositeValues, visitedObjects,
+												comparison);
 									distance = distance + valueDistance * propertyPonderation;
 									// System.out.println("Property " + p.getPropertyIdentifier() + " distance=" + valueDistance + "
 									// ponderation="
@@ -722,7 +751,7 @@ public class CompareAndMergeUtils {
 	}
 
 	private static double getDistanceBetweenListValues(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2,
-			Map<Object, Object> visitedObjects) {
+			Map<Object, Object> visitedObjects, Comparison comparison) {
 		if (l1 == null) {
 			return (l2 == null ? 0.0 : 1.0);
 		}
@@ -737,7 +766,7 @@ public class CompareAndMergeUtils {
 		}
 		// System.out.println("On matche " + l1 + " et " + l2 + " visited:" + visitedObjects);
 		// ListMatching matching = match(source, l1, l2);
-		ListMatching matching = match(source, l1, l2, visitedObjects);
+		ListMatching matching = match(source, l1, l2, visitedObjects, comparison);
 		// System.out.println("Matching=" + matching);
 		double total = matching.added.size() + matching.removed.size() + matching.matchedList.size();
 		double score = matching.added.size() + matching.removed.size();
@@ -748,7 +777,7 @@ public class CompareAndMergeUtils {
 				// Cycle detected, don't go further
 			}
 			else {
-				score += getDistanceBetweenValues(source, o1, o2, visitedObjects);
+				score += getDistanceBetweenValues(source, o1, o2, visitedObjects, comparison);
 			}
 		}
 		return score / total;
@@ -757,6 +786,43 @@ public class CompareAndMergeUtils {
 	protected static boolean isEqual(Object oldValue, Object newValue) {
 		return IProxyMethodHandler.isEqual(oldValue, newValue);
 
+	}
+
+	/**
+	 * What is known of the pairs of objects met while two lists, or two objects, are compared (PAMELA-D-14).<br>
+	 * The graph is compared as it is reached from many paths: a pair has its distance computed once, and a pair met again while its own
+	 * distance is being computed is a cycle. The visited objects do not tell it: they only hold the last object each one was compared to.
+	 * <br>
+	 * Lives as long as the comparison, during which the objects do not change.
+	 */
+	private static class Comparison {
+		private final Map<ComparedPair, Double> distances = new HashMap<>();
+		private final Set<ComparedPair> inProgress = new HashSet<>();
+
+		private boolean isInProgress(Object o1, Object o2) {
+			return o1 != null && o2 != null && inProgress.contains(new ComparedPair(o1, o2));
+		}
+	}
+
+	/** Two objects compared to each other, by identity: equals() may be redefined by the model */
+	private static class ComparedPair {
+		private final Object o1;
+		private final Object o2;
+
+		private ComparedPair(Object o1, Object o2) {
+			this.o1 = o1;
+			this.o2 = o2;
+		}
+
+		@Override
+		public int hashCode() {
+			return 31 * System.identityHashCode(o1) + System.identityHashCode(o2);
+		}
+
+		@Override
+		public boolean equals(Object obj) {
+			return obj instanceof ComparedPair && ((ComparedPair) obj).o1 == o1 && ((ComparedPair) obj).o2 == o2;
+		}
 	}
 
 	static class Matched {
