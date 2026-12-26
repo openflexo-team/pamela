@@ -34,3 +34,33 @@ no issue in the report.
 
 **Lead.** Adopt the existing node in the new parent (re-parent it) instead of creating a new one, or create the node of the new parent when
 the indexed one belongs to another parent.
+
+### PAMELA-D-16 — `updateWith` updates the object a reference points to, instead of changing the reference  ·  `TODO`
+
+**Symptom (found 2026-12-23, review of PAMELA-D-14).** When a single property refers to one object in the edited version and to another one in
+the new version, `updateWith` updates the first object with the second one, as if it were contained, instead of making the property refer to
+the other object. The first object may then be overwritten while it is still used elsewhere, or the change of reference be lost. When the
+references form cycles of different lengths, the update never ends (`StackOverflowError`).
+
+**Verified.** By probes of the review, before and after PAMELA-D-14: `a.next = a` updated with `p.next = q, q.next = p` overflows the stack; on
+1 500 random graphs of 2 to 5 objects with one edit, 55 overflow. Since PAMELA-D-14 the lists may be matched in another order, so which wrong
+result comes out may differ. Not seen on FML units: 362 random edits (references redirected, lines deleted), each one merged then undone, on 10
+units of formod, mom-challenge, the UML modeler and json-ta gave the same concepts, parents, properties, types and behaviours as a new parse.
+
+**How to reproduce.** Two `Resource` of `updatewith5` (pamela-core tests): a ring of one updated with a ring of two.
+
+**Lead.** Tell a reference from a contained object (`@Embedded`, `@CloningStrategy`), and change the reference: `updateReferences` already
+replaces the objects of the new version by those they are mapped to. The pairs being updated must also be kept, as for the distance.
+
+### PAMELA-D-17 — An object added at the head of a list by `updateWith` may be placed second  ·  `TODO`
+
+**Symptom (found 2026-12-23, analysis of PAMELA-D-14).** A property added before the others in the text of an FML unit may be second in the list
+of the updated model: the order of the model is then not the one of the text.
+
+**Verified.** On `City1/View.fml` and `Mapping.fml` (city-mapping), adding a property at the head of the model: the list is `[model1,
+probeProperty, model2]` or `[probeProperty, model1, model2]` according to the order in which the other objects were matched.
+
+**How to reproduce.** Merge a text with one more property at the head of a model that has two, and read the list of properties.
+
+**Lead (by reading).** The final reindexing of `updateWith` compares the wanted index with the list as it was before the additions, and skips
+the objects that were not in it: the added objects are never moved to their index.
