@@ -194,6 +194,27 @@ report for the same object, rule and message (the issue itself when it is still 
 `ValidationFIBController.fixIssues` delegates to it. `FixProposal.apply` on an issue that is no longer in a report does nothing and logs a
 warning, rather than applying a fix whose problem may be solved already.
 
+### PAMELA-D-12 — `ValidationReport.delete()` leaves its validation nodes listening to the validated objects  ·  `DONE`
+
+**GitHub:** [openflexo-team/pamela#22](https://github.com/openflexo-team/pamela/issues/22)
+
+**Symptom (found 2026-12-18, review of PAMELA-D-10).** Deleting a `ValidationReport` deletes its issues and clears its root node, but no
+`ValidationNode` is deleted: each node keeps the property-change listener it put on its object at creation. Code that drops a report and
+keeps the model (a cache of reports per object, a report replaced by a new one) leaves one listener per validated object, and the report
+stays reachable from the model.
+
+**Verified.** By reading `ValidationReport.delete()` (issues deleted, then `rootNode.clear()`, which only clears issues) and
+`ValidationNode` (listener added in its constructor, removed only by `ValidationNode.delete()`). Not measured on a caller: the FML language
+server is not concerned, it deletes the root node of a report when its document is closed (`FMLDocumentAnalyzer`); the reports kept by the
+controllers of the application were not examined.
+
+**How to reproduce.** Validate an object, call `delete()` on the report: the object keeps the listener of its node.
+
+**Fix.** After deleting the issues, `ValidationReport.delete()` deletes the root node instead of only clearing it. The recursive
+node deletion detaches the listeners from the validated objects and removes the nodes from the report index.
+`LibraryTest.testDeletingValidationReportStopsListening` checks the root and an embedded object, both with issues,
+and checks that deleting the report twice does not change their original listener counts.
+
 ### PAMELA-D-14 — Updating an object from another version of itself may overflow the stack  ·  `DONE`
 
 **GitHub:** [openflexo-team/pamela#26](https://github.com/openflexo-team/pamela/issues/26)

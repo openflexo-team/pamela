@@ -162,6 +162,33 @@ public class LibraryTest {
 		assertNull(bookNode(validationReport, book));
 	}
 
+	@Test
+	public void testDeletingValidationReportStopsListening() throws Exception {
+		PamelaMetaModel metaModel = PamelaMetaModelLibrary.retrieveMetaModel(Library.class);
+		PamelaModelFactory factory = new PamelaModelFactory(metaModel);
+		Library library = factory.newInstance(Library.class);
+		Book book = factory.newInstance(Book.class, "Lord of the ring");
+		library.addToBooks(book);
+		int libraryListeners = listenerCount(library);
+		int bookListeners = listenerCount(book);
+
+		ValidationReport report = new DefaultValidationModel(metaModel).validate(library);
+		assertEquals(1, report.getWarningsCount());
+		assertEquals(1, report.getErrorsCount());
+		assertTrue(listenerCount(library) > libraryListeners);
+		assertTrue(listenerCount(book) > bookListeners);
+
+		report.delete();
+
+		assertEquals("the report still listens to the root object", libraryListeners, listenerCount(library));
+		assertEquals("the report still listens to an embedded object", bookListeners, listenerCount(book));
+		assertTrue(report.getAllIssues().isEmpty());
+
+		report.delete();
+		assertEquals(libraryListeners, listenerCount(library));
+		assertEquals(bookListeners, listenerCount(book));
+	}
+
 	/**
 	 * PAMELA-D-11: "fix all" over issues shown before the first fix. Naming the library revalidates the library and its books, which
 	 * replaces the issue of the book: the fix of that stale issue is applied through the issue now in the report, once

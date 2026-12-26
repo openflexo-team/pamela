@@ -817,7 +817,7 @@ public class ValidationReport implements HasPropertyChangeSupport {
 			issue.delete();
 		}
 
-		rootNode.clear();
+		rootNode.delete();
 
 	}
 
