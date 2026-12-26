@@ -194,6 +194,21 @@ report for the same object, rule and message (the issue itself when it is still 
 `ValidationFIBController.fixIssues` delegates to it. `FixProposal.apply` on an issue that is no longer in a report does nothing and logs a
 warning, rather than applying a fix whose problem may be solved already.
 
+### PAMELA-D-13 — An object moved to another parent during a revalidation has no validation node until the next revalidation  ·  `DONE`
+
+**GitHub:** [openflexo-team/pamela#23](https://github.com/openflexo-team/pamela/issues/23)
+
+**Symptom (found 2026-12-18, review of PAMELA-D-10).** When a revalidation meets an object that moved from one parent to another, the new
+parent finds the node of the object still in the index of the report and does not create one; the old parent then drops that node. The object
+is left without node, so its issues are missing from the report until the next revalidation.
+
+**Verified.** `TestValidationNodeReparenting.movesSubtreeWhenDestinationIsVisitedFirst` reproduces the lost node and its issues when the
+root is revalidated after moving a child. It also checks that the moved subtree remains indexed under the new parent.
+
+**Fix.** Reparent existing nodes when their old path no longer embeds them. Keep detached nodes indexed until the end of the validation
+pass, so another parent can adopt them regardless of traversal order. Delete only the nodes that remain detached. Invalidate the affected
+issue aggregates without duplicating nodes or listeners.
+
 ### PAMELA-D-14 — Updating an object from another version of itself may overflow the stack  ·  `DONE`
 
 **GitHub:** [openflexo-team/pamela#26](https://github.com/openflexo-team/pamela/issues/26)
