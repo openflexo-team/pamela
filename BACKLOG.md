@@ -332,3 +332,22 @@ What is left is the normal class writing of Byte Buddy (`handledMethods` is abou
 were compared, method by method, for these 221 entities (the 36,756 public methods of their proxies, bridges included) and for the
 test entities of pamela-core (2,474): identical. `ProxyBackendTest.testOneDelegationForAllTheMethods` checks that the proxy class
 no longer carries a field per method.
+
+### PAMELA-F-6 — The model tells `updateWith` what matters to recognise an object  ·  `DONE`
+
+**Problem.** To merge two versions of a list, `updateWith` recognises an object by its distance to the objects of the other version. It has to
+stay neutral towards the models, but only a model knows that a property is technical (an internal identifier, a text layout), or that it
+identifies its object.
+
+**Done (2026-12-25).** Two attributes of `@Getter`, read by the matching only; equality and what `updateWith` updates are unchanged.
+
+- `distanceWeight`: how much the property counts in the distance. By default it is computed as before; 0 ignores the property. A negative or
+  infinite weight is refused when the model is built. Used for the properties that differ between two parses of the same text, or that repeat another one (openflexo-core, formod).
+- `isIdentifier`: the property, or the group of all those of an entity so declared, identifies its object. Both set and different: two distinct
+  objects, whatever their contents. Same: the same object. One of them not set: the contents decide. Shared by several objects: the closest
+  ones are matched.
+  A single value whose identifiers differ is replaced, not updated.
+
+**Accepted.** FML declares no identifier: the name of a concept or of a property can be edited, so it must not decide. A sub-entity that
+declares a getter again replaces the whole annotation: it must repeat both attributes; a property inherited
+from several entities is an identifier as soon as one of them says so. Tests: `TestUpdateWithWeightsAndIdentifiers`.

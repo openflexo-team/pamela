@@ -4,7 +4,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -158,5 +160,124 @@ public class TestUpdateWithExternalReferences {
 	@Test(timeout = 30000)
 	public void pairsReachedByManyPaths() {
 		checkUpdate(layers("alpha", 40), layers("beta", 40));
+	}
+
+	/** Merge both versions, and check that the slots are the expected ones, in the order of the new version; null stands for a new slot */
+	private void checkSlots(Document edited, Document parsed, Slot... expected) {
+		List<String> names = new ArrayList<>();
+		for (Slot slot : parsed.getSlots()) {
+			names.add(slot.getName());
+		}
+
+		edited.updateWith(parsed);
+
+		assertEquals(expected.length, edited.getSlots().size());
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(names.get(i), edited.getSlots().get(i).getName());
+			if (expected[i] != null) {
+				assertSame(expected[i], edited.getSlots().get(i));
+			}
+		}
+	}
+
+	/**
+	 * PAMELA-D-18: the second slot is closer to the new version of the first one (5 letters of 20) than the first one itself (6), but that
+	 * would leave its own version (7) to the first slot, which is far from it: the matching of the whole list matters
+	 */
+	@Test
+	public void theBestMatchingOfTheListIsRetained() {
+		Slot first = slot("yyyyywwwwwwxxxxxxxxx", null, null), second = slot("xxxxxxxxxxxxxxxxxxxx", null, null);
+		checkSlots(document(first, second), document(slot("yyyyyxxxxxxxxxxxxxxx", null, null), slot("xxxxxxxxxxxxxzzzzzzz", null, null)),
+				first, second);
+	}
+
+	/**
+	 * PAMELA-D-18: x, which both versions refer to, is matched with itself, although matching it with y and z with x would be as good. That
+	 * z is overwritten with y is PAMELA-D-16
+	 */
+	@Test
+	public void anObjectOfBothListsIsMatchedWithItself() {
+		Resource x = resource("cccccccccc"), z = resource("zzcccccccc"), y = resource("ccccccccyy");
+		Resource edited = resource("root"), parsed = resource("root");
+		edited.addToDependencies(x);
+		edited.addToDependencies(z);
+		parsed.addToDependencies(y);
+		parsed.addToDependencies(x);
+
+		edited.updateWith(parsed);
+
+		assertEquals("cccccccccc", x.getName());
+		assertEquals(2, edited.getDependencies().size());
+	}
+
+	/** Two slots alike are renamed together: only their order tells one from the other */
+	@Test
+	public void theOrderDecidesBetweenEquivalentMatchings() {
+		AccessibleProxyObject x = plainObject("x");
+		Slot node1 = slot("node1", null, x), node2 = slot("node2", null, x), node3 = slot("node3", null, x), node4 = slot("node4", null, x);
+		checkSlots(document(node1, node2, node3, node4),
+				document(slot("node1", null, x), slot("fooA", null, x), slot("fooB", null, x), slot("node4", null, x)), node1, node2, node3,
+				node4);
+	}
+
+	/** A slot that is moved, and another one that is moved and renamed, are the same slots at their new place */
+	@Test
+	public void movedObjectsAreFollowed() {
+		AccessibleProxyObject x = plainObject("x"), y = plainObject("y"), z = plainObject("z");
+		Slot alpha = slot("alpha", null, x), beta = slot("beta", null, y), gamma = slot("gamma", null, z);
+		checkSlots(document(alpha, beta, gamma), document(slot("gamma", null, z), slot("omega", null, x), slot("beta", null, y)), gamma,
+				alpha, beta);
+	}
+
+	/**
+	 * Two large objects that only differ by their name exchange their places: each one is followed, although that name weighs very little in
+	 * the distance
+	 */
+	@Test
+	public void largeObjectsExchangingTheirPlacesAreFollowed() {
+		Resource[] content = new Resource[200];
+		for (int i = 0; i < content.length; i++) {
+			content[i] = resource("content" + i);
+		}
+		Resource first = large("large1", content), second = large("large2", content);
+		Resource edited = resource("root"), parsed = resource("root");
+		Resource[] between = new Resource[8];
+		edited.addToDependencies(first);
+		parsed.addToDependencies(large("large2", content));
+		for (int i = 0; i < between.length; i++) {
+			between[i] = resource("between" + i);
+			edited.addToDependencies(between[i]);
+			parsed.addToDependencies(between[i]);
+		}
+		edited.addToDependencies(second);
+		parsed.addToDependencies(large("large1", content));
+
+		edited.updateWith(parsed);
+
+		assertSame(second, edited.getDependencies().get(0));
+		assertSame(first, edited.getDependencies().get(9));
+		assertEquals("large1", first.getName());
+		assertEquals("large2", second.getName());
+	}
+
+	private Resource large(String name, Resource... content) {
+		Resource returned = resource(name);
+		for (Resource resource : content) {
+			returned.addToDependencies(resource);
+		}
+		return returned;
+	}
+
+	/** PAMELA-D-17: the added objects are where the new version has them */
+	@Test
+	public void addedObjectsAreAtTheirPlace() {
+		AccessibleProxyObject x = plainObject("x"), y = plainObject("y");
+		Slot alpha = slot("alpha", null, x), beta = slot("beta", null, y);
+		checkSlots(document(alpha, beta), document(slot("new", null, null), slot("alpha", null, x), slot("other", null, null),
+				slot("beta", null, y), slot("last", null, null)), null, alpha, null, beta, null);
+		alpha = slot("alpha", null, x);
+		beta = slot("beta", null, y);
+		checkSlots(document(alpha, beta), document(slot("new", null, null), slot("beta", null, y), slot("alpha", null, x)), null, beta,
+				alpha);
 	}
 }

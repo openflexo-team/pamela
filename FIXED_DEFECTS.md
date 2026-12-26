@@ -240,3 +240,55 @@ plain Java object that implements `AccessibleProxyObject` (`OWLClass`, `OWLObjec
 recursive calls of `updateWith` have the same guard: a plain object is replaced, not updated. The matching also compared the
 type of an object with itself instead of the opposite one. Tests: `TestUpdateWithExternalReferences.plainObjectsAreReplaced` and `plainObjectsOfAListAreMatchedByEquality` (pamela-core),
 both failing without the fix. `BPMNModel.fml` and `ProcessDiagram.fml` now fail further on, for another reason: CORE-D-124.
+
+### PAMELA-D-17 — An object added at the head of a list by `updateWith` may be placed second  ·  `DONE`
+
+**GitHub:** [openflexo-team/pamela#29](https://github.com/openflexo-team/pamela/issues/29)
+
+**Symptom (found 2026-12-23, analysis of PAMELA-D-14).** A property added before the others in the text of an FML unit may be second in the list
+of the updated model: the order of the model is then not the one of the text.
+
+**Verified.** On `City1/View.fml` and `Mapping.fml` (city-mapping), adding a property at the head of the model: the list is `[model1,
+probeProperty, model2]` or `[probeProperty, model1, model2]` according to the order in which the other objects were matched.
+
+**How to reproduce.** Merge a text with one more property at the head of a model that has two, and read the list of properties.
+
+**Cause.** The final reindexing of `updateWith` compared the wanted index with the list as it was before the additions, and skipped
+the objects that were not in it: the added objects were never moved to their index.
+
+**Fix.** Once the objects are removed and added, the list is put in the order of the new version, by moving as few objects as possible
+(those out of the longest sequence already in order): fewer notifications than before. Tests: `TestUpdateWithExternalReferences.addedObjectsAreAtTheirPlace`
+(fails without the fix), `movedObjectsAreFollowed`; the expected notifications of `TestUpdateWith` are fewer.
+
+### PAMELA-D-18 — `updateWith` may match an object with a similar one rather than with its own new version  ·  `DONE`
+
+**Symptom (found 2026-12-24, review of PAMELA-D-16).** When a list is merged, an object that was edited may be closer to one of its
+neighbours than to its own new version: the two objects then exchange their contents, and whatever refers to them (the instances of an FML
+concept) follows the wrong one. Undoing the edit gives the text back, not the objects.
+
+**Verified.** A property added to each concept of the FML units of the workspace, then removed: concepts were exchanged in
+`TestVirtualModel.fml` (diagram-ta-test-rc, without its palette binding) and in `TestFMLJSONVM.fml` (json-ta-test-rc) before 022f205, and in
+other cases of the first unit since: the distances memorised by PAMELA-D-14 changed which edits were concerned.
+
+**How to reproduce.** `TestMergeKeepsConcepts` (diagram-ta): `String extra;` added to `TestConcept2`. The distance from `TestConcept2` to the new
+`TestConcept` was 0.275, from `TestConcept` to itself 0.280.
+
+**Cause.** Three things. The closest pair was taken first, whatever it left to the others. The distance counted properties that always differ
+between two parses of the same text (the identifiers given by the resource, the pretty-print delegate) or that count another one twice, and
+ignored some real differences (a value against none, a filled list against an empty one), while two default values made two objects alike. Any pair of same type was accepted, however different.
+
+**Fix.** No property is privileged: a renamed object is recognised by its other properties, a moved one wherever it is.
+
+- The matching retained is the one whose total distance is minimal (`OptimalAssignment`), not the closest pair first.
+- Two objects at a distance over 0.5 are not the same one: in doubt, the object is new.
+- An object that is in both lists is matched with itself.
+- The order of the lists decides only between matchings of equal distance.
+- An object left alone between the same matched neighbours in both lists, and that differs by a single property, is the same one.
+- The model says what the distance ignores, and which properties identify an object: PAMELA-F-6. The noise of the FML and B models is declared so.
+
+Tests: `OptimalAssignmentTest`, `TestUpdateWithWeightsAndIdentifiers`, `TestUpdateWithExternalReferences` (pamela-core),
+`TestMergeKeepsConcepts` (openflexo-diagram).
+
+**Limits.** A very small object that is renamed and modified in the same edit is taken for a new one. Several small objects alike, renamed
+together, may be exchanged. On 480 edits and undos of 19 units, 16 lose or exchange an object, all in the small concepts of
+`TestDrawRectangleScheme.fml`; none gives a wrong order. A single reference may still overwrite another object: PAMELA-D-16.

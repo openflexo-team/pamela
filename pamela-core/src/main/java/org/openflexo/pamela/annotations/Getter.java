@@ -149,6 +149,41 @@ public @interface Getter {
 	 */
 	boolean isTransient() default false;
 
+	/** Value of {@link #distanceWeight()} when it is not declared: the weight is computed */
+	double COMPUTED_WEIGHT = -1;
+
+	/**
+	 * What this property weighs in the distance between two objects, by which updateWith() recognizes the objects of a list as new versions
+	 * of the former ones. For a list, it is the weight of each of its elements.
+	 * 
+	 * With 0, the property is ignored by that distance. It suits what tells nothing about the object: a technical data that is never the
+	 * same in two versions, or a value that another property already gives. Such a property is still compared by equalsObject() and updated
+	 * by updateWith().
+	 * 
+	 * A negative or infinite weight is refused when the model is built.
+	 * 
+	 * By default the weight is computed: 1 for a simple value, the number of its properties for an object. As for the other attributes, a
+	 * getter declared again in a sub-entity must repeat it.
+	 * 
+	 * @return the weight of the property, {@link #COMPUTED_WEIGHT} when it is not declared
+	 */
+	double distanceWeight() default COMPUTED_WEIGHT;
+
+	/**
+	 * Indicates that the underlying property (of single cardinality) identifies its object: for updateWith(), two objects with the same
+	 * identifier are the same object whatever their contents, and two objects with different identifiers are never the same one. When
+	 * several properties of a type are declared so, they identify the object together.
+	 * 
+	 * An object has no identifier when one of these properties is null or has its default value: its contents are compared.
+	 * 
+	 * Only a stable key suits: an object whose identifier changes is replaced. The name of an object that may be renamed is no identifier.
+	 * 
+	 * The default value is <code>false</code>
+	 * 
+	 * @return true if underlying property identifies its object
+	 */
+	boolean isIdentifier() default false;
+
 	class GetterImpl implements Getter {
 		private final String value;
 		private final Cardinality cardinality;
@@ -159,9 +194,12 @@ public @interface Getter {
 		private final boolean allowsMultipleOccurences;
 		private final boolean isDerived;
 		private final boolean isTransient;
+		private final double distanceWeight;
+		private final boolean isIdentifier;
 
 		public GetterImpl(String value, Cardinality cardinality, String inverse, String defaultValue, boolean stringConvertable,
-				boolean ignoreType, boolean allowsMultipleOccurences, boolean isDerived, boolean isTransient) {
+				boolean ignoreType, boolean allowsMultipleOccurences, boolean isDerived, boolean isTransient,
+				double distanceWeight, boolean isIdentifier) {
 			this.value = value;
 			this.cardinality = cardinality;
 			this.inverse = inverse;
@@ -171,6 +209,8 @@ public @interface Getter {
 			this.allowsMultipleOccurences = allowsMultipleOccurences;
 			this.isDerived = isDerived;
 			this.isTransient = isTransient;
+			this.distanceWeight = distanceWeight;
+			this.isIdentifier = isIdentifier;
 		}
 
 		@Override
@@ -221,6 +261,16 @@ public @interface Getter {
 		@Override
 		public boolean isTransient() {
 			return isTransient;
+		}
+
+		@Override
+		public double distanceWeight() {
+			return distanceWeight;
+		}
+
+		@Override
+		public boolean isIdentifier() {
+			return isIdentifier;
 		}
 	}
 }

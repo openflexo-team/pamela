@@ -40,16 +40,19 @@
 package org.openflexo.pamela.factory;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.openflexo.connie.DataBinding;
 import org.openflexo.connie.type.TypeUtils;
 import org.openflexo.pamela.AccessibleProxyObject;
+import org.openflexo.pamela.annotations.Getter;
+import org.openflexo.pamela.exceptions.InvalidDataException;
 import org.openflexo.pamela.exceptions.ModelDefinitionException;
 import org.openflexo.pamela.model.ModelProperty;
 import org.openflexo.toolbox.StringUtils;
@@ -181,7 +184,8 @@ public class CompareAndMergeUtils {
 										else {
 											ProxyMethodHandler<Object> valueHandler = source.getModelFactory().getHandler(singleValue);
 											// No handler: a plain Java object, that cannot be updated (PAMELA-D-15)
-											if (valueHandler == null || !updateWith(valueHandler, oppositeValue, mappedObjects)) {
+											if (valueHandler == null || compareIdentifiers(singleValue, oppositeValue) == Identity.DISTINCT
+													|| !updateWith(valueHandler, oppositeValue, mappedObjects)) {
 												// updateWith() failed: we have to invoke setter
 												source.invokeSetter(p, oppositeValue);
 											}
@@ -196,12 +200,13 @@ public class CompareAndMergeUtils {
 
 						break;
 					case LIST:
-						Map<Object, Integer> reindex = new LinkedHashMap<>();
 						List<Object> vList = (List<Object>) source.invokeGetter(p);
 						List<Object> values = vList != null ? new ArrayList<>(vList) : new ArrayList<>();// invokeGetterForListCardinality(p);
 						List<Object> oList = (List<Object>) oppositeObjectHandler.invokeGetter(p);
 						List<Object> oppositeValues = oList != null ? new ArrayList<>(oList) : new ArrayList<>(); // invokeGetterForListCardinality(p);
 						ListMatching matching = match(source, values, oppositeValues);
+						// What the list must hold at the end, in that order
+						Object[] expectedValues = new Object[oppositeValues.size()];
 						if (DEBUG) {
 							System.out.println(
 									"Property " + p.getPropertyIdentifier() + " values=" + values + " oppositeValues=" + oppositeValues);
@@ -224,8 +229,7 @@ public class CompareAndMergeUtils {
 									}
 								}
 							}
-							// Store desired index
-							reindex.put(o1, m.idx2);
+							expectedValues[m.idx2] = o1;
 						}
 						// Do it in reverse order to avoid IndexOutOfBoundException !!!
 						for (int i = matching.removed.size() - 1; i >= 0; i--) {
@@ -246,18 +250,9 @@ public class CompareAndMergeUtils {
 							if (DEBUG)
 								System.out.println("Add in " + source.getObject() + " : " + addedObject);
 							source.invokeAdder(p, addedObject);
-							// Store desired index
-							reindex.put(addedObject, a.insertedIndex);
+							expectedValues[a.originalIndex] = addedObject;
 						}
-						// Now handle eventual reindexing of property values
-						for (Object o : reindex.keySet()) {
-							int idx = reindex.get(o);
-							if (values.indexOf(o) != idx && values.indexOf(o) != -1) {
-								if (DEBUG)
-									System.out.println("Moving " + values.indexOf(o) + " to " + idx);
-								source.invokeReindexer(p, o, idx);
-							}
-						}
+						reorder(source, p, expectedValues);
 
 						break;
 					default:
@@ -377,160 +372,316 @@ public class CompareAndMergeUtils {
 	}
 
 	/**
-	 * Compute optimal matching between two lists of objects
+	 * Two objects are versions of the same one when they are at least as alike as different. In doubt they are not: an object is replaced
+	 * rather than taken for another one
+	 */
+	private static final double DISTANCE_THRESHOLD = 0.5;
+
+	/**
+	 * Compute the matching between two lists of objects to be merged: the optimal one, completed with the objects whose place tells that they
+	 * are the same.
 	 * 
 	 * @param l1
 	 * @param l2
 	 * @return
 	 */
 	private static ListMatching match(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2) {
-		ListMatching returned = bruteForceMatch(source, l1, l2, new HashMap<>(), new Comparison());
-		// System.out.println("MATCHING :\n" + returned);
-		return returned;
+		int[] assignment = computeOptimalAssignment(source, l1, l2, new HashMap<>(), new Comparison());
+		return new ListMatching(matchByPosition(l1, l2, assignment), l2.size());
 	}
 
 	/**
-	 * Compute optimal matching between two lists of objects, given a supplied mapping
+	 * Compute optimal matching between two lists of objects.<br>
 	 * 
-	 * @param l1
-	 * @param l2
-	 * @return
-	 */
-	private static ListMatching match(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2, Map<Object, Object> visitedObjects,
-			Comparison comparison) {
-
-		ListMatching returned = bruteForceMatch(source, l1, l2, new HashMap<>(visitedObjects), comparison);
-		// System.out.println("MATCHING :\n" + returned);
-		return returned;
-	}
-
-	/**
-	 * A functional algorithm, but not really optimal
+	 * Two objects may be matched when they have exactly the same type, no different identifiers, and when their distance is not over a
+	 * threshold. Among all the possible matchings, the one whose total distance is minimal is retained, a pair left unmatched counting for
+	 * the threshold: taking the closest objects first would sometimes match an object with a neighbour which is much alike, and leave its
+	 * own new version to another one (PAMELA-D-18). No property is privileged: a renamed object is recognized by its other properties, a
+	 * moved one wherever it is. The order of the objects only decides between matchings of equal distance. An object that is in both lists is
+	 * always matched with itself.
 	 * 
-	 * @param l1
-	 * @param l2
-	 * @return
+	 * @return for each object of the first list, the index of the matched one in the second list, or -1
 	 */
-	private static ListMatching bruteForceMatch(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2,
-			Map<Object, Object> mappedObjects, Comparison comparison) {
-		ListMatching returned = new ListMatching();
-
-		List<Object> list1 = new ArrayList<>(l1);
-		List<Object> list2 = new ArrayList<>(l2);
-
-		while (list1.size() > 0 && list2.size() > 0) {
-			Matched matched = getBestMatch(source, list1, list2, mappedObjects, comparison);
-			if (matched == null) {
-				break;
-			}
-			Object o1 = list1.get(matched.idx1);
-			Object o2 = list2.get(matched.idx2);
-			matched.idx1 = l1.indexOf(list1.get(matched.idx1));
-			matched.idx2 = l2.indexOf(list2.get(matched.idx2));
-			// System.out.println(
-			// "Matched " + getModelFactory().stringRepresentation(o1) + " and " + getModelFactory().stringRepresentation(o2));
-			returned.matchedList.add(matched);
-			list1.remove(o1);
-			list2.remove(o2);
-		}
-
-		if (list1.size() > 0) {
-			// Removed
-			for (int i = 0; i < list1.size(); i++) {
-				returned.removed.add(new Removed(l1.indexOf(list1.get(i))));
-			}
-		}
-
-		if (list2.size() > 0) {
-			// Added
-			for (int i = list2.size() - 1; i >= 0; i--) {
-				// We replaced following iteration with this reverse iteration to keep order of second list
-				// for (int i = 0; i < list2.size(); i++) {
-				int insertionIndex = -1;
-				int originalIndex = l2.indexOf(list2.get(i));
-				int current = originalIndex - 1;
-				while (insertionIndex == -1 && current >= 0) {
-					Matched m = returned.getMatchedForList2Index(current);
-					if (m != null) {
-						insertionIndex = m.idx1 + 1;
-					}
-					current--;
-				}
-				if (insertionIndex == -1) {
-					insertionIndex = 0;
-				}
-				returned.added.add(new Added(l2.indexOf(list2.get(i)), insertionIndex));
-			}
-		}
-
-		return returned;
-	}
-
-	/**
-	 * Retrieve best match between the two lists.<br>
-	 * Best match is represented by a couple of objects (one in each list) of exactely same type, whose distance is the minimal found.<br>
-	 * A minimal distance is required as a threshold (here 0.7)
-	 * 
-	 * @param l1
-	 * @param l2
-	 * @return
-	 */
-	private static Matched getBestMatch(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2, Map<Object, Object> mappedObject,
-			Comparison comparison) {
-		Matched returned = null;
-		double bestDistance = 0.7; // Double.POSITIVE_INFINITY;
-		int m1 = 0, m2 = 0;
+	private static int[] computeOptimalAssignment(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2,
+			Map<Object, Object> visitedObjects, Comparison comparison) {
+		int size = Math.max(l1.size(), l2.size());
+		double[][] gains = new double[l1.size()][l2.size()];
+		double[][] preferences = new double[l1.size()][l2.size()];
 		for (int i = 0; i < l1.size(); i++) {
-			Object o1 = l1.get(i);
 			for (int j = 0; j < l2.size(); j++) {
-				Object o2 = l2.get(j);
-				if (o1 instanceof AccessibleProxyObject && o2 instanceof AccessibleProxyObject) {
-					ProxyMethodHandler<?> h1 = source.getModelFactory().getHandler(o1);
-					ProxyMethodHandler<?> h2 = source.getModelFactory().getHandler(o2);
-					if (h1 == null ? h2 == null : h2 != null && h1.getModelEntity() == h2.getModelEntity()) {
-						// Matching is possible only for exact same type (two plain Java objects match when they are equal)
-						double d = getDistanceBetweenValues(source, o1, o2, mappedObject, comparison);
-						if (d < bestDistance) {
-							returned = new Matched(i, j);
-							bestDistance = d;
-							m1 = i;
-							m2 = j;
-						}
+				gains[i][j] = OptimalAssignment.FORBIDDEN;
+				Identity identity = isMatchable(source, l1.get(i), l2.get(j)) ? compareIdentifiers(l1.get(i), l2.get(j)) : Identity.DISTINCT;
+				if (identity != Identity.DISTINCT) {
+					// Each pair is compared from the same visited objects, whatever the pairs compared before
+					double distance = getDistanceBetweenValues(source, l1.get(i), l2.get(j), new HashMap<>(visitedObjects), comparison);
+					if (l1.get(i) == l2.get(j) && l1.get(i) instanceof AccessibleProxyObject) {
+						// The object itself, which both versions refer to: more than all the pairs of same identifiers together
+						gains[i][j] = (size + 1.0) * (size + 1.0);
 					}
+					else if (identity == Identity.SAME) {
+						// More than all the other gains together. The distance decides between objects that share their identifier
+						gains[i][j] = size + 1 - distance;
+					}
+					else if (distance <= DISTANCE_THRESHOLD) {
+						gains[i][j] = DISTANCE_THRESHOLD - distance;
+					}
+					// The square makes two crossed objects weigh more than two objects shifted by an insertion
+					double shift = (double) (i - j) / size;
+					preferences[i][j] = 1 - shift * shift;
 				}
+			}
+		}
+		return OptimalAssignment.compute(gains, preferences, l2.size());
+	}
+
+	/**
+	 * Complete a matching with objects whose distance is over the threshold, but whose place tells what they are: between the same matched
+	 * neighbours, an object differs from a new one by only one property, and no other object does. A small object is concerned, such as an
+	 * empty one which is renamed: a single difference is most of its contents.
+	 */
+	private static int[] matchByPosition(List<Object> l1, List<Object> l2, int[] assignment) {
+		int[] returned = assignment.clone();
+		int start1 = 0, start2 = 0;
+		for (int i = 0; i <= assignment.length; i++) {
+			if (i == assignment.length || assignment[i] != -1) {
+				// The objects between two matched neighbours, or between one of them and the end of the list
+				int end2 = i == assignment.length ? l2.size() : assignment[i];
+				if (start1 < i && start2 < end2 && Arrays.stream(assignment).noneMatch(new Range(start2, end2)::contains)) {
+					matchByPosition(l1, new Range(start1, i), l2, new Range(start2, end2), returned);
+				}
+				start1 = i + 1;
+				start2 = end2 + 1;
 			}
 		}
 		return returned;
 	}
 
+	private static void matchByPosition(List<Object> l1, Range range1, List<Object> l2, Range range2, int[] assignment) {
+		int[] candidates1 = new int[range1.end - range1.start];
+		int[] candidates2 = new int[range2.end - range2.start];
+		int[] candidate = new int[candidates1.length];
+		for (int i = 0; i < candidates1.length; i++) {
+			for (int j = 0; j < candidates2.length; j++) {
+				if (hasOnlyOneDifference(l1.get(range1.start + i), l2.get(range2.start + j))) {
+					candidates1[i]++;
+					candidates2[j]++;
+					candidate[i] = j;
+				}
+			}
+		}
+		for (int i = 0; i < candidates1.length; i++) {
+			if (candidates1[i] == 1 && candidates2[candidate[i]] == 1) {
+				assignment[range1.start + i] = range2.start + candidate[i];
+			}
+		}
+	}
+
+	private static boolean hasOnlyOneDifference(Object o1, Object o2) {
+		ProxyMethodHandler<Object> h1 = PamelaProxies.handlerOf(o1);
+		ProxyMethodHandler<Object> h2 = PamelaProxies.handlerOf(o2);
+		if (h1 == null || h2 == null || h1.getModelEntity() != h2.getModelEntity() || compareIdentifiers(o1, o2) == Identity.DISTINCT) {
+			return false;
+		}
+		int differences = 0;
+		try {
+			Iterator<ModelProperty<? super Object>> properties = h1.getModelEntity().getProperties();
+			while (properties.hasNext() && differences < 2) {
+				ModelProperty<? super Object> property = properties.next();
+				if (property.isRelevantForDistanceComputation()) {
+					Object value1 = h1.invokeGetter(property);
+					Object value2 = h2.invokeGetter(property);
+					if (!(isUnset(property, value1) && isUnset(property, value2)) && !isEqualForDistance(value1, value2)
+							&& !isEqualAsString(h1, property, value1, value2)) {
+						differences++;
+					}
+				}
+			}
+		} catch (ModelDefinitionException e) {
+			return false;
+		}
+		return differences == 1;
+	}
+
+	/** As equalsObject() does: two values may be the same one in two versions without being equal, such as a type */
+	private static boolean isEqualAsString(ProxyMethodHandler<?> handler, ModelProperty<?> property, Object value1, Object value2) {
+		if (!property.isStringConvertable() || value1 == null || value2 == null) {
+			return false;
+		}
+		try {
+			String string1 = handler.getModelFactory().getStringEncoder().toString(value1);
+			return string1 != null && string1.equals(handler.getModelFactory().getStringEncoder().toString(value2));
+		} catch (InvalidDataException e) {
+			return false;
+		}
+	}
+
+	/** Some consecutive indexes of a list */
+	private static class Range {
+		private final int start;
+		private final int end;
+
+		private Range(int start, int end) {
+			this.start = start;
+			this.end = end;
+		}
+
+		private boolean contains(int index) {
+			return start <= index && index < end;
+		}
+	}
+
+	/** What the identifiers of two objects tell, see {@link Getter#isIdentifier()} */
+	private enum Identity {
+		SAME, DISTINCT, UNKNOWN
+	}
+
+	private static Identity compareIdentifiers(Object o1, Object o2) {
+		ProxyMethodHandler<Object> h1 = PamelaProxies.handlerOf(o1);
+		ProxyMethodHandler<Object> h2 = PamelaProxies.handlerOf(o2);
+		if (h1 == null || h2 == null || h1.getModelEntity() != h2.getModelEntity()) {
+			return Identity.UNKNOWN;
+		}
+		Identity returned = Identity.UNKNOWN;
+		try {
+			Iterator<ModelProperty<? super Object>> properties = h1.getModelEntity().getProperties();
+			while (properties.hasNext()) {
+				ModelProperty<? super Object> property = properties.next();
+				if (property.isIdentifier()) {
+					Object value1 = h1.invokeGetter(property);
+					Object value2 = h2.invokeGetter(property);
+					if (isUnset(property, value1) || isUnset(property, value2)) {
+						return Identity.UNKNOWN;
+					}
+					if (!isEqual(value1, value2)) {
+						returned = Identity.DISTINCT;
+					}
+					else if (returned == Identity.UNKNOWN) {
+						returned = Identity.SAME;
+					}
+				}
+			}
+		} catch (ModelDefinitionException e) {
+			return Identity.UNKNOWN;
+		}
+		return returned;
+	}
+
+	/** A value that nobody gave: null, an empty list, a binding without expression, or the default value of the property */
+	private static boolean isUnset(ModelProperty<?> property, Object value) {
+		if (value == null) {
+			return true;
+		}
+		if (value instanceof List) {
+			return ((List<?>) value).isEmpty();
+		}
+		if (value instanceof DataBinding) {
+			return !((DataBinding<?>) value).isSet();
+		}
+		String defaultValue = property.getGetter().defaultValue();
+		return !defaultValue.equals(Getter.UNDEFINED) && !(value instanceof AccessibleProxyObject) && defaultValue.equals(value.toString());
+	}
+
+	/** Equality without the properties that the distance ignores: two versions of an object would never be equal */
+	private static boolean isEqualForDistance(Object value1, Object value2) {
+		if (value1 instanceof List && value2 instanceof List) {
+			List<?> list1 = (List<?>) value1, list2 = (List<?>) value2;
+			if (list1.size() != list2.size()) {
+				return false;
+			}
+			for (int i = 0; i < list1.size(); i++) {
+				if (!isEqualForDistance(list1.get(i), list2.get(i))) {
+					return false;
+				}
+			}
+			return true;
+		}
+		ProxyMethodHandler<Object> handler = PamelaProxies.handlerOf(value1);
+		if (handler != null && PamelaProxies.isProxy(value2)) {
+			return handler.getObjectGraphHandler().equalsObject(value2, property -> property.getDistanceWeight() != 0);
+		}
+		return isEqual(value1, value2);
+	}
+
+	/** Matching is possible only between objects of exact same type (two plain Java objects match when they are equal) */
+	private static boolean isMatchable(ProxyMethodHandler<?> source, Object o1, Object o2) {
+		if (!(o1 instanceof AccessibleProxyObject && o2 instanceof AccessibleProxyObject)) {
+			return false;
+		}
+		ProxyMethodHandler<?> h1 = source.getModelFactory().getHandler(o1);
+		ProxyMethodHandler<?> h2 = source.getModelFactory().getHandler(o2);
+		return h1 == null ? h2 == null : h2 != null && h1.getModelEntity() == h2.getModelEntity();
+	}
+
 	/**
-	 * Stupid implementation, do not use it in production
+	 * Put the values of a list in the expected order, once objects have been removed and added (PAMELA-D-17), moving as few objects as
+	 * possible: the longest sequence of objects already in the right order is left as it is.
 	 * 
-	 * @param l1
-	 * @param l2
-	 * @return
+	 * @param expectedValues
+	 *            the values in the expected order; those that the list does not hold are ignored
 	 */
-	private static ListMatching stupidMatch(ProxyMethodHandler<?> source, List<Object> l1, List<Object> l2,
-			Map<Object, Object> mappedObjects) {
-		// System.out.println("On matche les deux listes " + l1 + " et " + l2);
-		ListMatching returned = new ListMatching();
-		if (l1.size() <= l2.size()) {
-			for (int i = 0; i < l1.size(); i++) {
-				returned.matchedList.add(new Matched(i, i));
-			}
-			for (int i = l1.size(); i < l2.size(); i++) {
-				returned.added.add(new Added(i, i));
-			}
-		}
-		else if (l1.size() > l2.size()) {
-			for (int i = 0; i < l1.size(); i++) {
-				returned.matchedList.add(new Matched(i, i));
-			}
-			for (int i = l2.size(); i < l1.size(); i++) {
-				returned.removed.add(new Removed(i));
+	private static <I> void reorder(ProxyMethodHandler<I> source, ModelProperty<? super I> property, Object[] expectedValues) {
+		List<?> initialValues = currentValues(source, property);
+		List<Object> toPlace = new ArrayList<>();
+		List<Integer> positions = new ArrayList<>();
+		for (Object value : expectedValues) {
+			int position = indexOf(initialValues, value);
+			if (position != -1 && !positions.contains(position)) {
+				toPlace.add(value);
+				positions.add(position);
 			}
 		}
-		System.out.println("Return " + returned);
+		Set<Integer> wellOrdered = longestIncreasingSubsequence(positions);
+		for (int i = 0; i < toPlace.size(); i++) {
+			if (!wellOrdered.contains(i)) {
+				// Just after the previous one, which is already at its place
+				List<?> values = currentValues(source, property);
+				int current = indexOf(values, toPlace.get(i));
+				int previous = i > 0 ? indexOf(values, toPlace.get(i - 1)) : -1;
+				int index = current < previous ? previous : previous + 1;
+				if (index != current) {
+					source.invokeReindexer(property, toPlace.get(i), index);
+				}
+			}
+		}
+	}
+
+	private static <I> List<?> currentValues(ProxyMethodHandler<I> source, ModelProperty<? super I> property) {
+		List<?> returned = (List<?>) source.invokeGetter(property);
+		return returned != null ? returned : new ArrayList<>();
+	}
+
+	/** Index of that very object: another one may be equal to it */
+	private static int indexOf(List<?> list, Object value) {
+		for (int i = 0; i < list.size(); i++) {
+			if (list.get(i) == value) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/** @return the indexes, in supplied list, of the values of one of its longest increasing subsequences */
+	private static Set<Integer> longestIncreasingSubsequence(List<Integer> values) {
+		int[] length = new int[values.size()];
+		int[] previous = new int[values.size()];
+		int last = -1;
+		for (int i = 0; i < values.size(); i++) {
+			length[i] = 1;
+			previous[i] = -1;
+			for (int j = 0; j < i; j++) {
+				if (values.get(j) < values.get(i) && length[j] + 1 > length[i]) {
+					length[i] = length[j] + 1;
+					previous[i] = j;
+				}
+			}
+			if (last == -1 || length[i] > length[last]) {
+				last = i;
+			}
+		}
+		Set<Integer> returned = new HashSet<>();
+		for (int i = last; i != -1; i = previous[i]) {
+			returned.add(i);
+		}
 		return returned;
 	}
 
@@ -647,7 +798,7 @@ public class CompareAndMergeUtils {
 		while (properties.hasNext()) {
 			ModelProperty p = properties.next();
 
-			if (p.isPersistent()) {
+			if (p.isRelevantForDistanceComputation()) {
 
 				double propertyPonderation = 1.0;
 
@@ -661,12 +812,16 @@ public class CompareAndMergeUtils {
 							System.out.println("SINGLE Property " + p.getPropertyIdentifier() + " ponderation=" + propertyPonderation);
 						}
 
-						if (visitedObjects.get(singleValue) == oppositeValue || comparison.isInProgress(singleValue, oppositeValue)) {
+						if (isUnset(p, singleValue) && isUnset(p, oppositeValue)) {
+							// Values that nobody gave are ignored and not taken under account
+						}
+						else if ((visitedObjects.containsKey(singleValue) && visitedObjects.get(singleValue) == oppositeValue)
+								|| comparison.isInProgress(singleValue, oppositeValue)) {
 							// Cycle detected, don't go further
 						}
-						else if (singleValue != null || oppositeValue != null) {
+						else {
 							totalPonderation += propertyPonderation;
-							if (!isEqual(singleValue, oppositeValue)) {
+							if (!isEqualForDistance(singleValue, oppositeValue)) {
 								double valueDistance = getDistanceBetweenValues(source, singleValue, oppositeValue, visitedObjects,
 											comparison);
 								distance = distance + valueDistance * propertyPonderation;
@@ -679,21 +834,21 @@ public class CompareAndMergeUtils {
 								// "Property " + p.getPropertyIdentifier() + " distance=0.0" + " ponderation=" + propertyPonderation);
 							}
 						}
-						else {
-							// null values are ignored and not taken under account
-						}
 						break;
 					case LIST:
 						List<Object> values = (List<Object>) source.invokeGetter(p); // invokeGetterForListCardinality(p);
 						List<Object> oppositeValues = (List<Object>) oppositeObjectHandler.invokeGetter(p); // .invokeGetterForListCardinality(p);
 						propertyPonderation = Math.max(values != null ? values.size() : 0,
 								oppositeValues != null ? oppositeValues.size() : 0);
+						if (p.getDistanceWeight() != Getter.COMPUTED_WEIGHT) {
+							propertyPonderation *= p.getDistanceWeight();
+						}
 
 						if (DEBUG) {
 							System.out.println("MULTIPLE Property " + p.getPropertyIdentifier() + " ponderation=" + propertyPonderation);
 						}
 
-						boolean allVisited = true;
+						boolean allVisited = values != null && !values.isEmpty();
 						if (values != null) {
 							for (Object v : values) {
 								if (!visitedObjects.containsKey(v)) {
@@ -707,7 +862,7 @@ public class CompareAndMergeUtils {
 						else {
 							if ((values != null && values.size() > 0) || (oppositeValues != null && oppositeValues.size() > 0)) {
 								totalPonderation += propertyPonderation;
-								if (!isEqual(values, oppositeValues)) {
+								if (!isEqualForDistance(values, oppositeValues)) {
 									double valueDistance = getDistanceBetweenListValues(source, values, oppositeValues, visitedObjects,
 												comparison);
 									distance = distance + valueDistance * propertyPonderation;
@@ -739,6 +894,9 @@ public class CompareAndMergeUtils {
 	}
 
 	private static double getPropertyPonderation(ModelProperty<?> p) {
+		if (p.getDistanceWeight() != Getter.COMPUTED_WEIGHT) {
+			return p.getDistanceWeight();
+		}
 		double propertyPonderation = 1.0;
 		if (TypeUtils.isPrimitive(p.getType()) || p.getType().equals(String.class) || p.isStringConvertable()) {
 			propertyPonderation = 1.0;
@@ -766,7 +924,7 @@ public class CompareAndMergeUtils {
 		}
 		// System.out.println("On matche " + l1 + " et " + l2 + " visited:" + visitedObjects);
 		// ListMatching matching = match(source, l1, l2);
-		ListMatching matching = match(source, l1, l2, visitedObjects, comparison);
+		ListMatching matching = new ListMatching(computeOptimalAssignment(source, l1, l2, visitedObjects, comparison), l2.size());
 		// System.out.println("Matching=" + matching);
 		double total = matching.added.size() + matching.removed.size() + matching.matchedList.size();
 		double score = matching.added.size() + matching.removed.size();
@@ -844,17 +1002,15 @@ public class CompareAndMergeUtils {
 	static class Added {
 		// Index of object in new list
 		int originalIndex = -1;
-		int insertedIndex = -1;
 
-		public Added(int originalIndex, int insertedIndex) {
+		public Added(int originalIndex) {
 			super();
 			this.originalIndex = originalIndex;
-			this.insertedIndex = insertedIndex;
 		}
 
 		@Override
 		public String toString() {
-			return "Added(" + originalIndex + "," + insertedIndex + ")";
+			return "Added(" + originalIndex + ")";
 		}
 	}
 
@@ -878,22 +1034,28 @@ public class CompareAndMergeUtils {
 		List<Added> added = new ArrayList<>();
 		List<Matched> matchedList = new ArrayList<>();
 
-		public Matched getMatchedForList2Index(int index) {
-			for (Matched m : matchedList) {
-				if (m.idx2 == index) {
-					return m;
+		/**
+		 * @param assignment
+		 *            for each object of the first list, the index of the matched one in the second list, or -1
+		 * @param size2
+		 *            size of the second list
+		 */
+		ListMatching(int[] assignment, int size2) {
+			Set<Integer> matchedIndexes = new HashSet<>();
+			for (int i = 0; i < assignment.length; i++) {
+				if (assignment[i] != -1) {
+					matchedList.add(new Matched(i, assignment[i]));
+					matchedIndexes.add(assignment[i]);
+				}
+				else {
+					removed.add(new Removed(i));
 				}
 			}
-			return null;
-		}
-
-		public Matched getMatchedForList1Index(int index) {
-			for (Matched m : matchedList) {
-				if (m.idx1 == index) {
-					return m;
+			for (int j = size2 - 1; j >= 0; j--) {
+				if (!matchedIndexes.contains(j)) {
+					added.add(new Added(j));
 				}
 			}
-			return null;
 		}
 
 		@Override

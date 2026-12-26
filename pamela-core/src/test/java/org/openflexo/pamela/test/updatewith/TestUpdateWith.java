@@ -316,11 +316,10 @@ public class TestUpdateWith {
 		assertTrue(a1.equalsObject(a2));
 		assertTrue(c11.equalsObject(c21));
 
-		assertEquals(5, listener.events.size());
+		assertEquals(4, listener.events.size());
 
 		assertPropertyNotified(a1, ConceptA.CONCEPT_C, null, c11, listener); // Creation of c11
-		assertPropertyNotified(a1, ConceptA.CONCEPT_C, 1, 2, listener); // Index move
-		assertPropertyNotified(a1, ConceptA.CONCEPT_C, 0, 1, listener); // Index move
+		assertPropertyNotified(a1, ConceptA.CONCEPT_C, 2, 0, listener); // Only c11 is moved
 		assertPropertyNotified(c12, ConceptC.V1, "Tom", "Tom2", listener); // Modification of v1
 		assertPropertyNotified(c13, ConceptC.V2, "Julien", "Julien2", listener); // Modification of v2
 
@@ -844,7 +843,7 @@ public class TestUpdateWith {
 					+ " source=" + event.getSource());
 		}*/
 
-		assertEquals(12, listener.events.size());
+		assertEquals(10, listener.events.size());
 
 		assertPropertyNotified(a1, ConceptA.VALUE, "Hello", "Hello guy !", listener); // Updating of value
 		assertPropertyNotified(a1, ConceptA.CONCEPT_C, i2, null, listener); // Deletion of i2
@@ -855,9 +854,7 @@ public class TestUpdateWith {
 		assertPropertyNotified(i5, ConceptC1.V1, "Fifth instance", "Fifth instance bis", listener); // Change of V1
 		assertPropertyNotified(i1, ConceptC1.V5, "Hello world !", "Hello world", listener); // Change of V5
 		assertPropertyNotified(i1, ConceptC1.V1, "First instance", "Height instance", listener); // Change of V1
-		assertPropertyNotified(a1, ConceptA.CONCEPT_C, 1, 0, listener); // reindex
-		assertPropertyNotified(a1, ConceptA.CONCEPT_C, 2, 1, listener); // reindex
-		assertPropertyNotified(a1, ConceptA.CONCEPT_C, 3, 2, listener); // reindex
+		assertPropertyNotified(a1, ConceptA.CONCEPT_C, 0, 3, listener); // Only i1 is moved
 
 	}
 

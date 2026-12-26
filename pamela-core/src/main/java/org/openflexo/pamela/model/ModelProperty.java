@@ -352,6 +352,12 @@ public class ModelProperty<I> {
 			}
 		}
 
+		double weight = getDistanceWeight();
+		if (weight != Getter.COMPUTED_WEIGHT && !(weight >= 0 && weight < Double.POSITIVE_INFINITY)) {
+			throw new ModelDefinitionException("Invalid distanceWeight " + weight + " for property '" + propertyIdentifier + "' of "
+					+ getModelEntity() + ": it must be a positive number, or 0 to ignore the property");
+		}
+
 		if (isTransient() && (getXMLAttribute() != null || getXMLElement() != null)) {
 			throw new ModelDefinitionException("Inconsistent property '" + propertyIdentifier + " for " + getModelEntity()
 					+ "'. A transient property cannot carry an XML mapping (annotation XMLAttribute or XMLElement).");
@@ -729,6 +735,8 @@ public class ModelProperty<I> {
 			boolean allowsMultipleOccurences;
 			boolean isDerived;
 			boolean isTransient;
+			double distanceWeight;
+			boolean isIdentifier;
 
 			if (getGetter() != null) {
 				cardinality = getGetter().cardinality();
@@ -762,8 +770,16 @@ public class ModelProperty<I> {
 				isDerived = getGetter().isDerived();
 				isTransient = getGetter().isTransient();
 			}
+			// Whatever the order in which the parent entities are declared
+			isIdentifier = (getGetter() != null && getGetter().isIdentifier()) || property.getGetter().isIdentifier();
+			if (getGetter() == null || getGetter().distanceWeight() == Getter.COMPUTED_WEIGHT) {
+				distanceWeight = property.getGetter().distanceWeight();
+			}
+			else {
+				distanceWeight = getGetter().distanceWeight();
+			}
 			getter = new Getter.GetterImpl(propertyIdentifier, cardinality, inverse, defaultValue, stringConvertable, ignoreType,
-					allowsMultipleOccurences, isDerived, isTransient);
+					allowsMultipleOccurences, isDerived, isTransient, distanceWeight, isIdentifier);
 		}
 		if (rulingProperty != null && rulingProperty.getSetter() != null) {
 			setter = rulingProperty.getSetter();
@@ -1229,6 +1245,24 @@ public class ModelProperty<I> {
 
 	public boolean isTransient() {
 		return getGetter() != null && getGetter().isTransient();
+	}
+
+	/**
+	 * @return the weight declared for this property in the distance between two objects, {@link Getter#COMPUTED_WEIGHT} when there is none
+	 * @see Getter#distanceWeight()
+	 */
+	public double getDistanceWeight() {
+		return getGetter() != null ? getGetter().distanceWeight() : Getter.COMPUTED_WEIGHT;
+	}
+
+	/** Tells whether this property takes part in the distance between two objects, see {@link Getter#distanceWeight()} */
+	public boolean isRelevantForDistanceComputation() {
+		return isPersistent() && getDistanceWeight() != 0;
+	}
+
+	/** @see Getter#isIdentifier() */
+	public boolean isIdentifier() {
+		return getGetter() != null && getGetter().isIdentifier();
 	}
 
 	public boolean isRelevantForEqualityComputation() {

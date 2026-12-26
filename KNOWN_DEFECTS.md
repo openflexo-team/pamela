@@ -55,6 +55,8 @@ the indexed one belongs to another parent.
 
 ### PAMELA-D-16 — `updateWith` updates the object a reference points to, instead of changing the reference  ·  `TODO`
 
+**GitHub:** [openflexo-team/pamela#28](https://github.com/openflexo-team/pamela/issues/28)
+
 **Symptom (found 2026-12-23, review of PAMELA-D-14).** When a single property refers to one object in the edited version and to another one in
 the new version, `updateWith` updates the first object with the second one, as if it were contained, instead of making the property refer to
 the other object. The first object may then be overwritten while it is still used elsewhere, or the change of reference be lost. When the
@@ -67,18 +69,39 @@ units of formod, mom-challenge, the UML modeler and json-ta gave the same concep
 
 **How to reproduce.** Two `Resource` of `updatewith5` (pamela-core tests): a ring of one updated with a ring of two.
 
-**Lead.** Tell a reference from a contained object (`@Embedded`, `@CloningStrategy`), and change the reference: `updateReferences` already
-replaces the objects of the new version by those they are mapped to. The pairs being updated must also be kept, as for the distance.
+**Attempt (2026-12-24, not integrated).** A single property that does not declare its value as contained (`@Embedded`, `CLONE`) was handled
+at the end, once the objects are mapped: it is redirected to the object that corresponds to its new target. On 3 000 random graphs: no
+overflow nor exception left, and no reference left on an object of the new version (833 graphs before; a setter ignores a value equal to
+the former one). But it breaks FML units: with `String extra;` added to `TestConcept2` of `TestVirtualModel.fml` (diagram-ta-test-rc), the
+concepts `TestConcept` and `TestConcept2` are exchanged. Following a reference early used to hide
+a wrong matching (PAMELA-D-18, fixed since). To be tried again on the new matching.
 
-### PAMELA-D-17 — An object added at the head of a list by `updateWith` may be placed second  ·  `TODO`
+**Left to decide.** The value set to null before an equal one makes the merge fail when the setter refuses null; an object outside of the
+merged graph may still be overwritten; a change in a list of references may be lost (`FlexoConcept.keyProperties` has this shape).
 
-**Symptom (found 2026-12-23, analysis of PAMELA-D-14).** A property added before the others in the text of an FML unit may be second in the list
-of the updated model: the order of the model is then not the one of the text.
+### PAMELA-D-19 — Redoing a merge may put the added objects at the wrong place  ·  `TODO`
 
-**Verified.** On `City1/View.fml` and `Mapping.fml` (city-mapping), adding a property at the head of the model: the list is `[model1,
-probeProperty, model2]` or `[probeProperty, model1, model2]` according to the order in which the other objects were matched.
+**Symptom (found 2026-12-25, review of PAMELA-D-17).** After `updateWith`, an undo then a redo may leave a list in another order than the
+merge gave.
 
-**How to reproduce.** Merge a text with one more property at the head of a model that has two, and read the list of properties.
+**Verified.** By a probe of the review, on 3 000 random merges: the order after the redo is wrong 622 times (1 016 before PAMELA-D-17). The
+undo always gives the former list back. Example: `[dddd, aaaa]` merged to `[aaaa, cccc, dddd, bbbb]` is redone as `[aaaa, cccc, bbbb, dddd]`.
+In 21 of these runs, before and after PAMELA-D-17, a `CannotUndoException` is thrown; only one was looked at. Not tried in the FML editor.
 
-**Lead (by reading).** The final reindexing of `updateWith` compares the wanted index with the list as it was before the additions, and skips
-the objects that were not in it: the added objects are never moved to their index.
+**How to reproduce.** Merge the lists of the example under an undo manager, undo, redo, read the list.
+
+**Lead (by reading).** `AddCommand.redo` appends the object, instead of adding it where it was.
+
+### PAMELA-D-20 — An object added by `updateWith` may keep the new version of its parent as its parent  ·  `TODO`
+
+**Symptom (found 2026-12-25, review of PAMELA-D-18).** When an object of the new version is added to a list of the edited one, its inverse
+property (its parent) may still refer to the root of the new version, which should be forgotten.
+
+**Verified.** By a probe of the review: `r{}` merged with `r{k}` leaves `k.getParent()` on the root of the new version. On 20 000 random trees,
+15 713 are concerned, 14 882 before PAMELA-D-18 (more objects are replaced since). Not seen on FML: 11 edits of a small unit, each one undone,
+gave the right owners.
+
+**How to reproduce.** Merge a root without child with an equal root that has one, and read the parent of the child.
+
+**Cause (by reading).** `DefaultSinglePropertyImplementation.doSet` ignores a value equal to the former one: once merged, both roots are equal.
+Same cause as the references left by PAMELA-D-16.
