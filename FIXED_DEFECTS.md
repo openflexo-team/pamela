@@ -208,3 +208,50 @@ root is revalidated after moving a child. It also checks that the moved subtree 
 **Fix.** Reparent existing nodes when their old path no longer embeds them. Keep detached nodes indexed until the end of the validation
 pass, so another parent can adopt them regardless of traversal order. Delete only the nodes that remain detached. Invalidate the affected
 issue aggregates without duplicating nodes or listeners.
+
+### PAMELA-D-14 — Updating an object from another version of itself may overflow the stack  ·  `DONE`
+
+**GitHub:** [openflexo-team/pamela#26](https://github.com/openflexo-team/pamela/issues/26)
+
+**Symptom (found 2026-12-22, FML language server).** Opening `Formose.fml` (formod) gives no diagnostic: `updateWith` ends on a
+`StackOverflowError`, whose stack repeats `CompareAndMergeUtils.getDistance` → `getDistanceBetweenListValues` → `match` →
+`bruteForceMatch` → `getBestMatch` → `getDistanceBetweenValues`. The error was lost silently until CORE-F-45, which reports it in the document.
+
+**Verified.** Reproduced on the server without technology adapter, before and after CORE-F-45. Not tried with the adapters this unit uses
+(REST, docx), whose absence leaves many unresolved objects, nor in the integrated editor, which uses the same update.
+
+**How to reproduce.** Start `fml-lsp` on a folder holding `formod/formod-rc`, open `Formose.fml/Formose.fml`.
+
+**Cause.** A cycle, not a deep graph. In `Formose.fml` the distance between two model slots follows `accessedVirtualModelResource` out of the
+unit, into the graph of the resources (directory, contents, dependencies). `visitedObjects` only holds the last object each one was compared
+to: when A is compared to B, then to C, the pair (A, B) coming back is not recognised. Besides, a pair reached by several paths was compared
+again each time: 950 000 comparisons for 1 011 pairs in 25 s, so the unit ran for more than 45 s, with
+or without its adapters.
+
+**Fix.** `CompareAndMergeUtils` keeps, for the duration of one matching of lists, the pairs whose distance is being computed (a pair met again
+is a cycle) and the distances already computed (each pair is compared once). `Formose.fml` is analysed in less than a second. Tests:
+`TestUpdateWithExternalReferences.cycleOfPairs` and `pairsReachedByManyPaths` (pamela-core), both failing without the fix.
+Not chosen: not following the properties declared `ignoreType`, which lost matches of objects that a unit does contain (`WrappedFMLObject`).
+
+**Limits.** The recursion is bounded by the number of pairs: two rings of 60 and 61 objects that refer to each other still overflow (40 and 41
+do not). The merge itself, once the lists are matched, has a weakness of its own: PAMELA-D-16.
+
+### PAMELA-D-15 — Updating an object fails on a value that the model factory does not know  ·  `DONE`
+
+**GitHub:** [openflexo-team/pamela#27](https://github.com/openflexo-team/pamela/issues/27)
+
+**Symptom (found 2026-12-23, FML language server).** Opening `Mapping.fml` (city-mapping) or the `DiagramSpecification.fml` units of
+integration-tests-rc gives "Internal error of the FML language server". `updateWith` ends on a `NullPointerException` at
+`CompareAndMergeUtils.getDistance` (line 590): `source` is null.
+
+**Verified.** Reproduced with the adapters these units use (diagram, EMF, OWL) on the classpath, opened during the load of the workspace or
+after it. `BPMNModel.fml` and `ProcessDiagram.fml` (bpmn-modeler) fail too, their stack was not read. Not tried in the integrated editor,
+which uses the same update.
+
+**Cause.** The value is not an object of another factory: `getHandler` does not depend on the factory. It is no PAMELA instance at all, but a
+plain Java object that implements `AccessibleProxyObject` (`OWLClass`, `OWLObjectProperty`, `EMFClassClass`, `EMFMetaModel`).
+
+**Fix.** Two such objects have a distance of 0 when they are equal, else 1: there is no property to compare. The matching of lists and the two
+recursive calls of `updateWith` have the same guard: a plain object is replaced, not updated. The matching also compared the
+type of an object with itself instead of the opposite one. Tests: `TestUpdateWithExternalReferences.plainObjectsAreReplaced` and `plainObjectsOfAListAreMatchedByEquality` (pamela-core),
+both failing without the fix. `BPMNModel.fml` and `ProcessDiagram.fml` now fail further on, for another reason: CORE-D-124.

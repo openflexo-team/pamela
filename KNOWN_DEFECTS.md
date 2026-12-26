@@ -36,33 +36,32 @@ controllers of the application were not examined.
 
 **Lead.** `ValidationReport.delete()` deletes the root node (which deletes its children and their issues).
 
-### PAMELA-D-14 — Updating an object from another version of itself may overflow the stack  ·  `TODO`
+### PAMELA-D-16 — `updateWith` updates the object a reference points to, instead of changing the reference  ·  `TODO`
 
-**GitHub:** [openflexo-team/pamela#26](https://github.com/openflexo-team/pamela/issues/26)
+**Symptom (found 2026-12-23, review of PAMELA-D-14).** When a single property refers to one object in the edited version and to another one in
+the new version, `updateWith` updates the first object with the second one, as if it were contained, instead of making the property refer to
+the other object. The first object may then be overwritten while it is still used elsewhere, or the change of reference be lost. When the
+references form cycles of different lengths, the update never ends (`StackOverflowError`).
 
-**Symptom (found 2026-12-22, FML language server).** Opening `Formose.fml` (formod) gives no diagnostic: `updateWith` ends on a
-`StackOverflowError`, whose stack repeats `CompareAndMergeUtils.getDistance` → `getDistanceBetweenListValues` → `match` →
-`bruteForceMatch` → `getBestMatch` → `getDistanceBetweenValues`. The error was lost silently until CORE-F-45, which reports it in the document.
+**Verified.** By probes of the review, before and after PAMELA-D-14: `a.next = a` updated with `p.next = q, q.next = p` overflows the stack; on
+1 500 random graphs of 2 to 5 objects with one edit, 55 overflow. Since PAMELA-D-14 the lists may be matched in another order, so which wrong
+result comes out may differ. Not seen on FML units: 362 random edits (references redirected, lines deleted), each one merged then undone, on 10
+units of formod, mom-challenge, the UML modeler and json-ta gave the same concepts, parents, properties, types and behaviours as a new parse.
 
-**Verified.** Reproduced on the server without technology adapter, before and after CORE-F-45. Not tried with the adapters this unit uses
-(REST, docx), whose absence leaves many unresolved objects, nor in the integrated editor, which uses the same update.
+**How to reproduce.** Two `Resource` of `updatewith5` (pamela-core tests): a ring of one updated with a ring of two.
 
-**How to reproduce.** Start `fml-lsp` on a folder holding `formod/formod-rc`, open `Formose.fml/Formose.fml`.
+**Lead.** Tell a reference from a contained object (`@Embedded`, `@CloningStrategy`), and change the reference: `updateReferences` already
+replaces the objects of the new version by those they are mapped to. The pairs being updated must also be kept, as for the distance.
 
-**Lead.** The distance follows the references of the objects from one to the next. Not examined: whether `visitedObjects` lets a cycle
-through, or the graph is only deep.
+### PAMELA-D-17 — An object added at the head of a list by `updateWith` may be placed second  ·  `TODO`
 
-### PAMELA-D-15 — Updating an object fails on a value that the model factory does not know  ·  `TODO`
+**Symptom (found 2026-12-23, analysis of PAMELA-D-14).** A property added before the others in the text of an FML unit may be second in the list
+of the updated model: the order of the model is then not the one of the text.
 
-**GitHub:** [openflexo-team/pamela#27](https://github.com/openflexo-team/pamela/issues/27)
+**Verified.** On `City1/View.fml` and `Mapping.fml` (city-mapping), adding a property at the head of the model: the list is `[model1,
+probeProperty, model2]` or `[probeProperty, model1, model2]` according to the order in which the other objects were matched.
 
-**Symptom (found 2026-12-23, FML language server).** Opening `Mapping.fml` (city-mapping) or the `DiagramSpecification.fml` units of
-integration-tests-rc gives "Internal error of the FML language server". `updateWith` ends on a `NullPointerException` at
-`CompareAndMergeUtils.getDistance` (line 590): `source` is null.
+**How to reproduce.** Merge a text with one more property at the head of a model that has two, and read the list of properties.
 
-**Verified.** Reproduced with the adapters these units use (diagram, EMF, OWL) on the classpath, opened during the load of the workspace or
-after it. `BPMNModel.fml` and `ProcessDiagram.fml` (bpmn-modeler) fail too, their stack was not read. Not tried in the integrated editor,
-which uses the same update.
-
-**Lead.** `getDistanceBetweenValues` asks the factory for the handler of the value; it is null for an object of another factory. The test
-made for the opposite object (`oppositeObjectHandler == null` gives a distance of 1) is missing for the source.
+**Lead (by reading).** The final reindexing of `updateWith` compares the wanted index with the list as it was before the additions, and skips
+the objects that were not in it: the added objects are never moved to their index.
