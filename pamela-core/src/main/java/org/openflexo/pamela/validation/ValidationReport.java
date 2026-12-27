@@ -173,13 +173,13 @@ public class ValidationReport implements HasPropertyChangeSupport {
 		/**
 		 * Apply validation on this node : first apply all relevant {@link ValidationRule}, and then do it for children<br>
 		 * Note that this method should be called only the first time validation is performed on that node. When already performed, use
-		 * {@link #revalidate()}
+		 * {@link #revalidate(List)}
 		 */
-		private void validate() {
+		private void validate(List<ValidationNode<?>> detachedNodes) {
 
 			_performValidate();
 
-			_updateChildren();
+			_updateChildren(detachedNodes);
 
 			allIssues = null;
 			allErrors = null;
@@ -191,9 +191,9 @@ public class ValidationReport implements HasPropertyChangeSupport {
 		/**
 		 * Internally called to structurally update ValidationNode tree (append and/or remove children)
 		 * 
-		 * @return boolean indicating if some chidren nodes were added or removed
+		 * @return boolean indicating if some child nodes were added or removed
 		 */
-		private boolean _updateChildren() {
+		private boolean _updateChildren(List<ValidationNode<?>> detachedNodes) {
 
 			if (object == null) {
 				return false;
@@ -202,7 +202,7 @@ public class ValidationReport implements HasPropertyChangeSupport {
 			boolean childrenWereModified = false;
 			Collection<? extends Validable> embeddedValidableObjects = object.getEmbeddedValidableObjects();
 
-			List<ValidationNode> childrenToRemove = new ArrayList<>(childNodes);
+			List<ValidationNode<?>> childrenToRemove = new ArrayList<>(childNodes);
 
 			if (embeddedValidableObjects != null) {
 				for (Validable embeddedValidable : new ArrayList<>(embeddedValidableObjects)) {
@@ -211,28 +211,61 @@ public class ValidationReport implements HasPropertyChangeSupport {
 						// System.out.println("Validate " + embeddedValidable + " in " + object);
 						childNode = new ValidationNode<>(embeddedValidable, this);
 						childNodes.add(childNode);
-						nodes.put(embeddedValidable, childNode);
-						childNode.validate();
+						childNode.validate(detachedNodes);
 						childrenWereModified = true;
 					}
-					else {
+					else if (childNode.parentNode == this) {
 						childrenToRemove.remove(childNode);
+					}
+					else if (canAdopt(childNode)) {
+						childNode.detachFromParent();
+						childNode.parentNode = this;
+						childNodes.add(childNode);
+						childrenWereModified = true;
 					}
 				}
 			}
 
-			if (childrenToRemove.size() > 0) {
-				// Some children are no more existant, remove them; deleting a node stops it and its issues listening to their objects,
-				// which may live on elsewhere (PAMELA-D-10)
-				for (ValidationNode childToRemove : childrenToRemove) {
-					childNodes.remove(childToRemove);
-					nodes.remove(childToRemove.getObject());
-					childToRemove.delete();
+			// Keep detached subtrees in the index until the end of this pass. A later branch may adopt one.
+			for (ValidationNode<?> childToRemove : childrenToRemove) {
+				if (childToRemove.parentNode == this) {
+					childToRemove.detachFromParent();
+					detachedNodes.add(childToRemove);
 					childrenWereModified = true;
 				}
 			}
 
 			return childrenWereModified;
+		}
+
+		private boolean canAdopt(ValidationNode<?> childNode) {
+			// Do not turn a back-reference in the model into a cycle in the validation tree.
+			for (ValidationNode<?> ancestor = this; ancestor != null; ancestor = ancestor.parentNode) {
+				if (ancestor == childNode) {
+					return false;
+				}
+			}
+
+			// For shared references, keep the old owner if its path still embeds the child.
+			for (ValidationNode<?> node = childNode; node != rootNode; node = node.parentNode) {
+				if (node.parentNode == null) {
+					return true;
+				}
+				Collection<? extends Validable> siblings = node.parentNode.object.getEmbeddedValidableObjects();
+				if (siblings == null || !siblings.contains(node.object)) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		private void detachFromParent() {
+			if (parentNode != null) {
+				ValidationNode<?> oldParent = parentNode;
+				parentNode = null;
+				oldParent.childNodes.remove(this);
+				oldParent.clearIssuesAfterStructuralModifications();
+			}
 		}
 
 		private void _performValidate() {
@@ -299,18 +332,21 @@ public class ValidationReport implements HasPropertyChangeSupport {
 		 * 
 		 * @throws InterruptedException
 		 */
-		private void revalidate() throws InterruptedException {
+		private void revalidate(List<ValidationNode<?>> detachedNodes) throws InterruptedException {
 
 			clear();
 
 			_performValidate();
 
-			if (_updateChildren()) {
+			if (_updateChildren(detachedNodes)) {
 				clearIssuesAfterStructuralModifications();
 			}
 
-			for (ValidationNode<?> childNode : childNodes) {
-				childNode.revalidate();
+			// Reparenting in a descendant can change this list while it is being traversed.
+			for (ValidationNode<?> childNode : new ArrayList<>(childNodes)) {
+				if (childNode.parentNode == this) {
+					childNode.revalidate(detachedNodes);
+				}
 			}
 
 			if (getObject() == getRootObject() && getAllIssues().size() == 0) {
@@ -514,7 +550,13 @@ public class ValidationReport implements HasPropertyChangeSupport {
 		rootNode = new ValidationNode<>(rootObject, null);
 		nodes.put(rootObject, rootNode);
 		// System.out.println(">>>>>>>> START validation");
-		rootNode.validate();
+		List<ValidationNode<?>> detachedNodes = new ArrayList<>();
+		try {
+			rootNode.validate(detachedNodes);
+		}
+		finally {
+			deleteDetachedNodes(detachedNodes);
+		}
 		// System.out.println(">>>>>>>> STOP validation");
 		// System.out.println("All: " + getAllIssues().size() + " : " + getAllIssues());
 		// System.out.println("Errors: " + getAllErrors().size() + " : " + getAllErrors());
@@ -578,13 +620,31 @@ public class ValidationReport implements HasPropertyChangeSupport {
 				.collect(Collectors.counting());
 		getValidationModel().getPropertyChangeSupport().firePropertyChange(VALIDATION_START, getRootObject(), validationStepToNotify);
 
-		rootNode.revalidate();
+		revalidateNode(rootNode);
 
 		// Notify validation is finished
 		getValidationModel().getPropertyChangeSupport().firePropertyChange(VALIDATION_END, null, getRootObject());
 
 		notifyChange();
 
+	}
+
+	private void revalidateNode(ValidationNode<?> node) throws InterruptedException {
+		List<ValidationNode<?>> detachedNodes = new ArrayList<>();
+		try {
+			node.revalidate(detachedNodes);
+		}
+		finally {
+			deleteDetachedNodes(detachedNodes);
+		}
+	}
+
+	private void deleteDetachedNodes(List<ValidationNode<?>> detachedNodes) {
+		for (ValidationNode<?> detachedNode : detachedNodes) {
+			if (detachedNode.parentNode == null) {
+				detachedNode.delete();
+			}
+		}
 	}
 
 	protected void notifyChange() {
@@ -618,7 +678,7 @@ public class ValidationReport implements HasPropertyChangeSupport {
 			// System.out.println("Avant : \n" + debug());
 			ValidationNode<V> validationNode = getValidationNode(validable);
 			if (validationNode != null) {
-				validationNode.revalidate();
+				revalidateNode(validationNode);
 			}
 			// System.out.println("Apres : \n" + debug());
 		}
