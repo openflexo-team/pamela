@@ -173,6 +173,10 @@ public class CompareAndMergeUtils {
 						}
 						break;
 					case LIST:
+						// Only owners establish matches. A list of links may point to objects matched later.
+						if (p.isReferenceList()) {
+							break;
+						}
 						List<Object> vList = (List<Object>) source.invokeGetter(p);
 						List<Object> values = vList != null ? new ArrayList<>(vList) : new ArrayList<>();// invokeGetterForListCardinality(p);
 						List<Object> oList = (List<Object>) oppositeObjectHandler.invokeGetter(p);
@@ -232,7 +236,7 @@ public class CompareAndMergeUtils {
 		if (objectHandler == null || !processedObjects.add(objectHandler.getObject())) {
 			return;
 		}
-		ProxyMethodHandler<?> parsed = PamelaProxies.handlerOf(merge.parsed.get(objectHandler.getObject()));
+		ProxyMethodHandler<I> parsed = PamelaProxies.handlerOf(merge.parsed.get(objectHandler.getObject()));
 
 		if (DEBUG)
 			System.out.println(">>>>>>> updateReferences() for " + objectHandler.getObject());
@@ -269,6 +273,10 @@ public class CompareAndMergeUtils {
 						break;
 
 					case LIST:
+						if (p.isReferenceList()) {
+							updateReferenceList(objectHandler, parsed, p, merge, processedObjects);
+							break;
+						}
 						List<Object> values = (List<Object>) objectHandler.invokeGetter(p);
 						if (values != null) {
 							for (Object value : new ArrayList<>(values)) {
@@ -289,6 +297,72 @@ public class CompareAndMergeUtils {
 			}
 		}
 
+	}
+
+	/** Resolve the whole list before changing it: replacing one link at a time can lose the other end of a swap. */
+	private static <I> void updateReferenceList(ProxyMethodHandler<I> owner, ProxyMethodHandler<I> parsed, ModelProperty<? super I> property,
+			Merge merge, Set<Object> processed) {
+		List<?> current = new ArrayList<>(currentValues(owner, property));
+		// An adopted object already carries the links of the new version, including possible back-links.
+		List<?> targets = parsed != null ? currentValues(parsed, property) : current;
+		List<Object> expected = new ArrayList<>(targets.size());
+		for (Object target : targets) {
+			expected.add(merge.edited.getOrDefault(target, target));
+		}
+
+		boolean changed = !sameReferences(current, expected);
+		if (!changed && parsed != null) {
+			return;
+		}
+		Set<Object> previous = Collections.newSetFromMap(new IdentityHashMap<>());
+		previous.addAll(current);
+		if (changed) {
+			if (property.getUpdater() != null) {
+				owner.invokeUpdater(property, expected);
+			}
+			else {
+				applyLinks(owner, property, current, previous, expected);
+			}
+		}
+		for (Object value : expected) {
+			// Visit new, unmapped targets to repair cycles. Matched objects are visited through their owner.
+			if (!merge.parsed.containsKey(value) && (parsed == null || !previous.contains(value))) {
+				updateReferences(PamelaProxies.handlerOf(value), merge, processed);
+			}
+		}
+	}
+
+	private static <I> void applyLinks(ProxyMethodHandler<I> owner, ModelProperty<? super I> property, List<?> current,
+			Set<Object> previous, List<Object> expected) {
+		Set<Object> wanted = Collections.newSetFromMap(new IdentityHashMap<>());
+		wanted.addAll(expected);
+		// The reindexer takes a value, so it cannot address a particular occurrence of a repeated link.
+		boolean repeated = previous.size() != current.size() || wanted.size() != expected.size();
+		for (Object value : current) {
+			if (repeated || !wanted.contains(value)) {
+				owner.invokeRemover(property, value);
+			}
+		}
+		for (Object value : expected) {
+			if (repeated || !previous.contains(value)) {
+				owner.invokeAdder(property, value);
+			}
+		}
+		if (!repeated) {
+			reorder(owner, property, expected.toArray());
+		}
+	}
+
+	private static boolean sameReferences(List<?> current, List<?> expected) {
+		if (current.size() != expected.size()) {
+			return false;
+		}
+		for (int i = 0; i < current.size(); i++) {
+			if (current.get(i) != expected.get(i)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**

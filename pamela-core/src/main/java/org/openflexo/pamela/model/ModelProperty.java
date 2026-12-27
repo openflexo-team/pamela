@@ -1270,9 +1270,20 @@ public class ModelProperty<I> {
 	}
 
 	/** A link to a model object whose identity matters independently of its contents (PAMELA-D-16, PAMELA-D-20). */
+	private boolean isReference() {
+		return getEmbedded() == null && getComplexEmbedded() == null && getAccessedEntity() != null
+				&& getCloningStrategy() != StrategyType.CLONE;
+	}
+
 	public boolean isSingleReference() {
-		return getCardinality() == Cardinality.SINGLE && getEmbedded() == null && getComplexEmbedded() == null
-				&& getAccessedEntity() != null && getCloningStrategy() != StrategyType.CLONE;
+		return getCardinality() == Cardinality.SINGLE && isReference();
+	}
+
+	public boolean isReferenceList() {
+		// In the absence of an explicit strategy, the list side of a one-to-many relation owns the
+		// objects (e.g. FML metadata). The single inverse is derived in finalizeImport().
+		return getCardinality() == Cardinality.LIST && isReference()
+				&& (cloningStrategy != null || inverseProperty == null || inverseProperty.getCardinality() != Cardinality.SINGLE);
 	}
 
 	public StrategyType getCloningStrategy() {

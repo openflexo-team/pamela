@@ -195,23 +195,33 @@ public class TestUpdateWithExternalReferences {
 				first, second);
 	}
 
-	/**
-	 * PAMELA-D-18: x, which both versions refer to, is matched with itself, although matching it with y and z with x would be as good. That
-	 * z is overwritten with y is PAMELA-D-16
-	 */
+	/** PAMELA-D-18: x must be matched with itself even if matching it with y and z with x would be as good. */
 	@Test
 	public void anObjectOfBothListsIsMatchedWithItself() {
 		Resource x = resource("cccccccccc"), z = resource("zzcccccccc"), y = resource("ccccccccyy");
 		Resource edited = resource("root"), parsed = resource("root");
-		edited.addToDependencies(x);
-		edited.addToDependencies(z);
-		parsed.addToDependencies(y);
-		parsed.addToDependencies(x);
+		edited.addToContents(x);
+		edited.addToContents(z);
+		parsed.addToContents(y);
+		parsed.addToContents(x);
 
 		edited.updateWith(parsed);
 
 		assertEquals("cccccccccc", x.getName());
-		assertEquals(2, edited.getDependencies().size());
+		assertEquals(2, edited.getContents().size());
+		assertSame(x, edited.getContents().get(1));
+	}
+
+	/** PAMELA-D-16: the same edit on a list of links changes the links alone. */
+	@Test
+	public void movingOneDependencyDoesNotOverwriteAnother() {
+		Resource x = resource("cccccccccc"), z = resource("zzcccccccc"), y = resource("ccccccccyy");
+		Resource edited = withDependencies(resource("root"), x, z);
+		edited.updateWith(withDependencies(resource("root"), y, x));
+
+		assertEquals("cccccccccc", x.getName());
+		assertEquals("zzcccccccc", z.getName());
+		assertDependencies(edited, y, x);
 	}
 
 	/** Two slots alike are renamed together: only their order tells one from the other */
@@ -246,20 +256,20 @@ public class TestUpdateWithExternalReferences {
 		Resource first = large("large1", content), second = large("large2", content);
 		Resource edited = resource("root"), parsed = resource("root");
 		Resource[] between = new Resource[8];
-		edited.addToDependencies(first);
-		parsed.addToDependencies(large("large2", content));
+		edited.addToContents(first);
+		parsed.addToContents(large("large2", content));
 		for (int i = 0; i < between.length; i++) {
 			between[i] = resource("between" + i);
-			edited.addToDependencies(between[i]);
-			parsed.addToDependencies(between[i]);
+			edited.addToContents(between[i]);
+			parsed.addToContents(between[i]);
 		}
-		edited.addToDependencies(second);
-		parsed.addToDependencies(large("large1", content));
+		edited.addToContents(second);
+		parsed.addToContents(large("large1", content));
 
 		edited.updateWith(parsed);
 
-		assertSame(second, edited.getDependencies().get(0));
-		assertSame(first, edited.getDependencies().get(9));
+		assertSame(second, edited.getContents().get(0));
+		assertSame(first, edited.getContents().get(9));
 		assertEquals("large1", first.getName());
 		assertEquals("large2", second.getName());
 	}
@@ -343,24 +353,129 @@ public class TestUpdateWithExternalReferences {
 		assertEquals("p1", added.getName());
 	}
 
+	private static Resource withDependencies(Resource owner, Resource... targets) {
+		for (Resource target : targets) {
+			owner.addToDependencies(target);
+		}
+		return owner;
+	}
+
+	private static void assertDependencies(Resource owner, Resource... expected) {
+		assertEquals(expected.length, owner.getDependencies().size());
+		for (int i = 0; i < expected.length; i++) {
+			assertSame("dependency " + i, expected[i], owner.getDependencies().get(i));
+		}
+	}
+
+	@Test
+	public void externalDependenciesAreNotMergedEvenWhenEqual() {
+		Resource shared = resource("same"), replacement = resource("same");
+		Resource edited = withDependencies(resource("root"), shared);
+		edited.setNext(shared);
+		Resource parsed = withDependencies(resource("root"), replacement);
+		parsed.setNext(shared);
+
+		edited.updateWith(parsed);
+
+		assertDependencies(edited, replacement);
+		assertSame(shared, edited.getNext());
+		assertDependencies(parsed, replacement);
+	}
+
+	@Test(timeout = 30000)
+	public void listCycleCanChangeLength() {
+		Resource edited = resource("root");
+		edited.addToDependencies(edited);
+		Resource parsed = resource("root");
+		Resource added = withDependencies(resource("other"), parsed);
+		parsed.addToDependencies(added);
+
+		edited.updateWith(parsed);
+		assertDependencies(edited, added);
+		assertDependencies(added, edited);
+
+		Resource loop = resource("root");
+		edited.updateWith(withDependencies(loop, loop));
+		assertDependencies(edited, edited);
+		assertEquals("other", added.getName());
+	}
+
+	@Test
+	public void repeatedLinksKeepTheirOrderAndMultiplicity() {
+		Resource a = resource("a"), b = resource("b");
+		Resource edited = withDependencies(resource("root"), a, b, a);
+		edited.updateWith(withDependencies(resource("root"), b, a, b, a));
+		assertDependencies(edited, b, a, b, a);
+		edited.updateWith(withDependencies(resource("root"), b));
+		assertDependencies(edited, b);
+	}
+
+	@Test
+	public void orderedReferencesSurviveUndoAndRedo() {
+		EditingContextImpl context = new EditingContextImpl();
+		factory.setEditingContext(context);
+		Resource a = resource("a"), b = resource("b"), c = resource("c"), d = resource("d");
+		Resource edited = withDependencies(resource("root"), a, b, c);
+		Resource parsed = withDependencies(resource("root"), c, d, a);
+		UndoManager undo = context.createUndoManager();
+		CompoundEdit edit = undo.startRecording("change dependencies");
+		edited.updateWith(parsed);
+		undo.stopRecording(edit);
+		assertDependencies(edited, c, d, a);
+		undo.undo();
+		assertDependencies(edited, a, b, c);
+		undo.redo();
+		assertDependencies(edited, c, d, a);
+		assertEquals("b", b.getName());
+
+		edited.updateWith(resource("root"));
+		assertDependencies(edited);
+	}
+
+	@Test
+	public void listsAndSingleReferencesShareTheMatchedTarget() {
+		Resource a = resource("alpha"), b = resource("beta");
+		Resource a2 = resource("alpha"), b2 = resource("beta");
+		Resource edited = withDependencies(resource("root"), a);
+		edited.addToContents(a);
+		edited.addToContents(b);
+		Resource parsed = withDependencies(resource("root"), b2, a2);
+		parsed.addToContents(a2);
+		parsed.addToContents(b2);
+		parsed.setNext(b2);
+		Resource added = withDependencies(resource("new"), b2);
+		parsed.addToContents(added);
+
+		edited.updateWith(parsed);
+
+		assertSame(a, edited.getContents().get(0));
+		assertSame(b, edited.getContents().get(1));
+		assertSame(added, edited.getContents().get(2));
+		assertSame(b, edited.getNext());
+		assertDependencies(edited, b, a);
+		assertDependencies(added, b);
+		assertDependencies(parsed, b2, a2);
+		assertEquals("alpha", a.getName());
+	}
+
 	/** The target may be matched after the objects referring to it. */
 	@Test
 	public void referencesConvergeOnTheSameEditedObject() {
 		Resource edited = resource("root"), parsed = resource("root");
 		Resource a = resource("alpha"), b = resource("beta");
 		Resource a2 = resource("alpha"), b2 = resource("beta");
-		edited.addToDependencies(a);
-		edited.addToDependencies(b);
-		parsed.addToDependencies(a2);
-		parsed.addToDependencies(b2);
+		edited.addToContents(a);
+		edited.addToContents(b);
+		parsed.addToContents(a2);
+		parsed.addToContents(b2);
 		edited.setNext(a);
 		parsed.setNext(b2);
 		a2.setNext(b2);
 
 		edited.updateWith(parsed);
 
-		assertSame(a, edited.getDependencies().get(0));
-		assertSame(b, edited.getDependencies().get(1));
+		assertSame(a, edited.getContents().get(0));
+		assertSame(b, edited.getContents().get(1));
 		assertSame(b, edited.getNext());
 		assertSame(b, a.getNext());
 		assertEquals("alpha", a.getName());
