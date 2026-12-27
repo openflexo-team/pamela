@@ -168,7 +168,7 @@ public class CompareAndMergeUtils {
 								source.invokeSetter(p, oppositeValue);
 							}
 						}
-						else if (!isEqual(singleValue, oppositeValue)) {
+						else if (p.getSetterMethod() != null && !isEqual(singleValue, oppositeValue)) {
 							source.invokeSetter(p, oppositeValue);
 						}
 						break;
@@ -259,7 +259,7 @@ public class CompareAndMergeUtils {
 						boolean deferred = parsed != null && p.getUpdater() == null && p.isSingleReference();
 						Object target = deferred ? parsed.invokeGetter(p) : current;
 						Object resolved = merge.edited.getOrDefault(target, target);
-						if (resolved != current) {
+						if (resolved != current && p.getSetterMethod() != null) {
 							objectHandler.invokeSetter(p, resolved);
 						}
 						// Matched targets are visited through their owner. Leave unchanged external references alone.
