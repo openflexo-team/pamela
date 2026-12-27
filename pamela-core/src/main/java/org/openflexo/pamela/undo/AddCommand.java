@@ -42,6 +42,7 @@ import javax.swing.undo.CannotRedoException;
 import javax.swing.undo.CannotUndoException;
 
 import org.openflexo.pamela.factory.PamelaModelFactory;
+import org.openflexo.pamela.factory.ProxyMethodHandler;
 import org.openflexo.pamela.model.ModelEntity;
 import org.openflexo.pamela.model.ModelProperty;
 
@@ -63,11 +64,7 @@ public class AddCommand<I> extends AtomicEdit<I> {
 
 	public AddCommand(I updatedObject, ModelEntity<I> modelEntity, ModelProperty<? super I> modelProperty, Object addedValue,
 			PamelaModelFactory pamelaModelFactory) {
-		super(modelEntity, pamelaModelFactory);
-		this.updatedObject = updatedObject;
-		this.modelProperty = modelProperty;
-		this.addedValue = addedValue;
-		this.index = -1;
+		this(updatedObject, modelEntity, modelProperty, addedValue, -1, pamelaModelFactory);
 	}
 
 	public AddCommand(I updatedObject, ModelEntity<I> modelEntity, ModelProperty<? super I> modelProperty, Object addedValue, int index,
@@ -104,7 +101,12 @@ public class AddCommand<I> extends AtomicEdit<I> {
 
 	@Override
 	public void redo() throws CannotRedoException {
-		getModelFactory().getHandler(updatedObject).invokeAdder(modelProperty, addedValue);
+		ProxyMethodHandler<I> handler = getModelFactory().getHandler(updatedObject);
+		handler.invokeAdder(modelProperty, addedValue);
+		// A move is recorded as a removal followed by an addition at the new index (PAMELA-D-19).
+		if (index >= 0) {
+			handler.invokeReindexer(modelProperty, addedValue, index);
+		}
 	}
 
 	@Override

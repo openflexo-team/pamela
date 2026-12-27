@@ -79,19 +79,6 @@ a wrong matching (PAMELA-D-18, fixed since). To be tried again on the new matchi
 **Left to decide.** The value set to null before an equal one makes the merge fail when the setter refuses null; an object outside of the
 merged graph may still be overwritten; a change in a list of references may be lost (`FlexoConcept.keyProperties` has this shape).
 
-### PAMELA-D-19 — Redoing a merge may put the added objects at the wrong place  ·  `TODO`
-
-**Symptom (found 2026-12-25, review of PAMELA-D-17).** After `updateWith`, an undo then a redo may leave a list in another order than the
-merge gave.
-
-**Verified.** By a probe of the review, on 3 000 random merges: the order after the redo is wrong 622 times (1 016 before PAMELA-D-17). The
-undo always gives the former list back. Example: `[dddd, aaaa]` merged to `[aaaa, cccc, dddd, bbbb]` is redone as `[aaaa, cccc, bbbb, dddd]`.
-In 21 of these runs, before and after PAMELA-D-17, a `CannotUndoException` is thrown; only one was looked at. Not tried in the FML editor.
-
-**How to reproduce.** Merge the lists of the example under an undo manager, undo, redo, read the list.
-
-**Lead (by reading).** `AddCommand.redo` appends the object, instead of adding it where it was.
-
 ### PAMELA-D-20 — An object added by `updateWith` may keep the new version of its parent as its parent  ·  `TODO`
 
 **Symptom (found 2026-12-25, review of PAMELA-D-18).** When an object of the new version is added to a list of the edited one, its inverse

@@ -923,7 +923,7 @@ public class ProxyMethodHandler<I> extends IProxyMethodHandler implements Pamela
 	private <T> void internallyInvokeAdder(ModelProperty<? super I> property, MultiplePropertyImplementation<I, T> propertyImplementation,
 			T value, int index, boolean trackAtomicEdit) throws ModelDefinitionException {
 		if (trackAtomicEdit && getUndoManager() != null) {
-			getUndoManager().addEdit(new AddCommand<>(getObject(), getModelEntity(), property, value, getModelFactory()));
+			getUndoManager().addEdit(new AddCommand<>(getObject(), getModelEntity(), property, value, index, getModelFactory()));
 		}
 		propertyImplementation.addTo(value, index);
 	}
@@ -978,7 +978,7 @@ public class ProxyMethodHandler<I> extends IProxyMethodHandler implements Pamela
 			throws ModelDefinitionException {
 		if (trackAtomicEdit && getUndoManager() != null) {
 			getUndoManager().addEdit(new RemoveCommand<>(getObject(), getModelEntity(), property, value, getModelFactory()));
-			getUndoManager().addEdit(new AddCommand<>(getObject(), getModelEntity(), property, value, getModelFactory()));
+			getUndoManager().addEdit(new AddCommand<>(getObject(), getModelEntity(), property, value, index, getModelFactory()));
 		}
 		propertyImplementation.reindex(value, index);
 	}
