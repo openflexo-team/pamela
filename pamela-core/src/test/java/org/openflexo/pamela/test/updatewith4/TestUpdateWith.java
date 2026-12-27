@@ -343,4 +343,23 @@ public class TestUpdateWith {
 
 	}
 
+	/** PAMELA-D-20: after insertion the two parents are structurally equal, but only one owns the child. */
+	@Test
+	public void addedChildBelongsToTheEditedParent() {
+		PamelaModelFactory factory = createFactory();
+		ParentConcept edited = factory.newInstance(ParentConcept.class);
+		ParentConcept parsed = factory.newInstance(ParentConcept.class);
+		edited.setValue("r");
+		parsed.setValue("r");
+		ChildConcept child = factory.newInstance(ChildConcept.class);
+		child.setValue("k");
+		parsed.addToChildren(child);
+
+		edited.updateWith(parsed);
+
+		assertEquals(1, edited.getChildren().size());
+		assertSame(child, edited.getChildren().get(0));
+		assertSame(edited, child.getParent());
+		assertTrue(parsed.getChildren().isEmpty());
+	}
 }

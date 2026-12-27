@@ -137,8 +137,9 @@ public class DefaultSinglePropertyImplementation<I, T> extends AbstractPropertyI
 		// Object oldValue = invokeGetter(property);
 		T oldValue = (T) getHandler().invokeGetter(getProperty());
 
-		// Is it a real change ?
-		if (!isEqual(oldValue, aValue)) {
+		// A newly added child may have two structurally equal parents. The inverse must point to its actual owner.
+		boolean reference = PamelaProxies.isProxy(oldValue) && PamelaProxies.isProxy(aValue) && getProperty().isSingleReference();
+		if (reference ? oldValue != aValue : !isEqual(oldValue, aValue)) {
 			// System.out.println("Change for " + oldValue + " to " + value);
 			boolean hasInverse = getProperty().hasExplicitInverseProperty();
 

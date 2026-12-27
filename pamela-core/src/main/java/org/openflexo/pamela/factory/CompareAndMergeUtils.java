@@ -41,8 +41,10 @@ package org.openflexo.pamela.factory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -56,9 +58,6 @@ import org.openflexo.pamela.exceptions.InvalidDataException;
 import org.openflexo.pamela.exceptions.ModelDefinitionException;
 import org.openflexo.pamela.model.ModelProperty;
 import org.openflexo.toolbox.StringUtils;
-
-import com.google.common.collect.BiMap;
-import com.google.common.collect.HashBiMap;
 
 /**
  * Contains utils in the context of compare and merge features
@@ -82,29 +81,21 @@ public class CompareAndMergeUtils {
 	 * @return boolean indicating if update was successfull
 	 */
 	public static <I> boolean updateWith(ProxyMethodHandler<I> source, I obj) {
-		BiMap<Object, Object> mappedObjects = HashBiMap.create();
-		boolean returned = updateWith(source, obj, mappedObjects);
-		// At the end of processing, perform a new pass to set external references
-		updateReferences(source, mappedObjects);
-		return returned;
+		Merge merge = new Merge();
+		if (!updateWith(source, obj, merge)) {
+			return false;
+		}
+		updateReferences(source, merge, Collections.newSetFromMap(new IdentityHashMap<>()));
+		return true;
 	}
 
-	/**
-	 * Called to update source object while comparing it to opposite object, (which must be of right type!), examining each property
-	 * values.<br>
-	 * Collections are handled while trying to match updated objects with a given strategy<br>
-	 * Perform required changes on this object so that at the end of the call, equalsObject(object) shoud return true<br>
-	 * Also perform required notifications, so that it is safe to call that method in a deployed environment
-	 * 
-	 * @param <I>
-	 *            type of object beeing handled
-	 * @param obj
-	 *            object to update with, which must be of same type
-	 * @param mappedObjects
-	 *            bi-directional map storing mapped objects
-	 * @return boolean indicating if update was successfull
-	 */
-	private static <I> boolean updateWith(ProxyMethodHandler<I> source, I obj, BiMap<Object, Object> mappedObjects) {
+	/** One correspondence per object, by identity. Following a cycle must never replace a previous match. */
+	private static class Merge {
+		private final Map<Object, Object> parsed = new IdentityHashMap<>();
+		private final Map<Object, Object> edited = new IdentityHashMap<>();
+	}
+
+	private static <I> boolean updateWith(ProxyMethodHandler<I> source, I obj, Merge merge) {
 
 		if (DEBUG)
 			System.out.println(">>>>>>> updateWith() between " + source.getObject() + " and " + obj);
@@ -124,18 +115,11 @@ public class CompareAndMergeUtils {
 			return false;
 		}
 
-		// System.out.println("Distance: " + getDistance(obj));
-
-		if (mappedObjects.get(source.getObject()) != null) {
-			if (mappedObjects.get(source.getObject()) != obj) {
-				System.err.println("Mapped new value for " + source.getObject() + " was: " + mappedObjects.get(source.getObject()));
-				mappedObjects.forcePut(source.getObject(), obj);
-			}
+		if (merge.parsed.containsKey(source.getObject()) || merge.edited.containsKey(obj)) {
+			return merge.parsed.get(source.getObject()) == obj;
 		}
-		else {
-			// The inverse reference might be still registered, clear it
-			mappedObjects.forcePut(source.getObject(), obj);
-		}
+		merge.parsed.put(source.getObject(), obj);
+		merge.edited.put(obj, source.getObject());
 
 		Iterator<ModelProperty<? super I>> properties;
 		try {
@@ -161,43 +145,32 @@ public class CompareAndMergeUtils {
 
 				switch (p.getCardinality()) {
 					case SINGLE:
+						// A reference may point to a later list element. Resolve it once all matches are known.
+						if (p.getUpdater() == null && p.isSingleReference()) {
+							break;
+						}
 						Object singleValue = source.invokeGetter(p);
 						Object oppositeValue = oppositeObjectHandler.invokeGetter(p);
-						if (DEBUG)
-							System.out.println("Property " + p.getPropertyIdentifier() + " singleValue=" + singleValue + " oppositeValue="
-									+ oppositeValue);
-
-						if (!isEqual(singleValue, oppositeValue)) {
-
-							if (p.getUpdater() != null) {
+						if (singleValue == oppositeValue) {
+							break;
+						}
+						if (p.getUpdater() != null) {
+							if (!isEqual(singleValue, oppositeValue)) {
 								source.invokeUpdater(p, oppositeValue);
 							}
-							else {
-								if (p.getAccessedEntity() != null && singleValue instanceof AccessibleProxyObject) {
-									if (oppositeValue == null) {
-										source.invokeSetter(p, oppositeValue);
-									}
-									else {
-										if (mappedObjects.get(singleValue) == oppositeValue) {
-											// Cycle detected
-										}
-										else {
-											ProxyMethodHandler<Object> valueHandler = source.getModelFactory().getHandler(singleValue);
-											// No handler: a plain Java object, that cannot be updated (PAMELA-D-15)
-											if (valueHandler == null || compareIdentifiers(singleValue, oppositeValue) == Identity.DISTINCT
-													|| !updateWith(valueHandler, oppositeValue, mappedObjects)) {
-												// updateWith() failed: we have to invoke setter
-												source.invokeSetter(p, oppositeValue);
-											}
-										}
-									}
-								}
-								else {
-									source.invokeSetter(p, oppositeValue);
-								}
+						}
+						else if (p.getAccessedEntity() != null && singleValue instanceof AccessibleProxyObject
+								&& oppositeValue != null && PamelaProxies.isProxy(singleValue)) {
+							// Even equal contained objects must be mapped: a reference may designate either one.
+							ProxyMethodHandler<Object> valueHandler = source.getModelFactory().getHandler(singleValue);
+							if (valueHandler == null || compareIdentifiers(singleValue, oppositeValue) == Identity.DISTINCT
+									|| !updateWith(valueHandler, oppositeValue, merge)) {
+								source.invokeSetter(p, oppositeValue);
 							}
 						}
-
+						else if (!isEqual(singleValue, oppositeValue)) {
+							source.invokeSetter(p, oppositeValue);
+						}
 						break;
 					case LIST:
 						List<Object> vList = (List<Object>) source.invokeGetter(p);
@@ -217,16 +190,10 @@ public class CompareAndMergeUtils {
 							Object o1 = values.get(m.idx1);
 							Object o2 = oppositeValues.get(m.idx2);
 							if (o1 instanceof AccessibleProxyObject) {
-								if (mappedObjects.get(o1) == o2) {
-									// Cycle detected
-									// System.out.println("Cycle detected, abort");
-								}
-								else {
-									ProxyMethodHandler<Object> valueHandler = source.getModelFactory().getHandler(o1);
-									// No handler: a plain Java object, matched because it is equal to the other one (PAMELA-D-15)
-									if (valueHandler != null) {
-										updateWith(valueHandler, o2, mappedObjects/*, outsideReferences*/);
-									}
+								ProxyMethodHandler<Object> valueHandler = source.getModelFactory().getHandler(o1);
+								// No handler for a plain Java object matched by equality (PAMELA-D-15).
+								if (valueHandler != null) {
+									updateWith(valueHandler, o2, merge);
 								}
 							}
 							expectedValues[m.idx2] = o1;
@@ -242,11 +209,6 @@ public class CompareAndMergeUtils {
 						for (int i = matching.added.size() - 1; i >= 0; i--) {
 							Added a = matching.added.get(i);
 							Object addedObject = oppositeValues.get(a.originalIndex);
-							if (addedObject instanceof AccessibleProxyObject) {
-								// In this case, we must ensure that added object has correct references too
-								ProxyMethodHandler<?> addedObjectHandler = source.getModelFactory().getHandler(addedObject);
-								updateReferences(addedObjectHandler, mappedObjects/*, outsideReferences*/);
-							}
 							if (DEBUG)
 								System.out.println("Add in " + source.getObject() + " : " + addedObject);
 							source.invokeAdder(p, addedObject);
@@ -262,51 +224,15 @@ public class CompareAndMergeUtils {
 
 		}
 
-		if (DEBUG) {
-			System.out.println("<<<<<<< DONE updateWith " + source.getObject() + " with " + obj);
-			System.out.println("Mapped objects:");
-			for (Object object1 : mappedObjects.keySet()) {
-				System.out.println(" *** " + object1 + " > " + mappedObjects.get(object1));
-			}
-		}
 		return true;
 	}
 
-	/**
-	 * Internally used to set external references that may be defined in supplied object handler with inverse references found in supplied
-	 * {@link BiMap}
-	 * 
-	 * @param <I>
-	 * @param objectHandler
-	 *            object on which this method applies
-	 * @param mappedObjects
-	 *            the bi-map coding objects mapping
-	 */
-	private static <I> void updateReferences(ProxyMethodHandler<I> objectHandler, BiMap<Object, Object> mappedObjects) {
-		updateReferences(objectHandler, mappedObjects, new HashSet<>());
-	}
-
-	/**
-	 * Internally used to set external references that may be defined in supplied object handler with inverse references found in supplied
-	 * {@link BiMap}
-	 * 
-	 * @param <I>
-	 * @param objectHandler
-	 *            object on which this method applies
-	 * @param mappedObjects
-	 *            the bi-map coding objects mapping
-	 * @param processedObjects
-	 *            objects already handled
-	 * 
-	 */
-	private static <I> void updateReferences(ProxyMethodHandler<I> objectHandler, BiMap<Object, Object> mappedObjects,
-			Set<Object> processedObjects) {
-
-		if (objectHandler == null || processedObjects.contains(objectHandler.getObject())) {
+	/** Redirect references on matched objects and repair back-links on newly adopted objects. */
+	private static <I> void updateReferences(ProxyMethodHandler<I> objectHandler, Merge merge, Set<Object> processedObjects) {
+		if (objectHandler == null || !processedObjects.add(objectHandler.getObject())) {
 			return;
 		}
-
-		processedObjects.add(objectHandler.getObject());
+		ProxyMethodHandler<?> parsed = PamelaProxies.handlerOf(merge.parsed.get(objectHandler.getObject()));
 
 		if (DEBUG)
 			System.out.println(">>>>>>> updateReferences() for " + objectHandler.getObject());
@@ -329,16 +255,16 @@ public class CompareAndMergeUtils {
 
 				switch (p.getCardinality()) {
 					case SINGLE:
-						Object singleValue = objectHandler.invokeGetter(p);
-						Object validReference = mappedObjects.inverse().get(singleValue);
-						if (validReference != null) {
-							objectHandler.invokeSetter(p, validReference);
+						Object current = objectHandler.invokeGetter(p);
+						boolean deferred = parsed != null && p.getUpdater() == null && p.isSingleReference();
+						Object target = deferred ? parsed.invokeGetter(p) : current;
+						Object resolved = merge.edited.getOrDefault(target, target);
+						if (resolved != current) {
+							objectHandler.invokeSetter(p, resolved);
 						}
-						else {
-							if (singleValue instanceof AccessibleProxyObject) {
-								// Do it recursively
-								updateReferences(objectHandler.getModelFactory().getHandler(singleValue), mappedObjects, processedObjects);
-							}
+						// Matched targets are visited through their owner. Leave unchanged external references alone.
+						if (resolved == target && (!deferred || target != current) && target instanceof AccessibleProxyObject) {
+							updateReferences(objectHandler.getModelFactory().getHandler(target), merge, processedObjects);
 						}
 						break;
 
@@ -346,22 +272,16 @@ public class CompareAndMergeUtils {
 						List<Object> values = (List<Object>) objectHandler.invokeGetter(p);
 						if (values != null) {
 							for (Object value : new ArrayList<>(values)) {
-								if (mappedObjects.inverse().get(value) != null) {
-									Object referenceObject = mappedObjects.inverse().get(value);
+								Object referenceObject = merge.edited.get(value);
+								if (referenceObject != null) {
 									// We replace this value with the right reference object at right index
 									int initialIndex = values.indexOf(value);
 									objectHandler.invokeRemover(p, value);
 									objectHandler.invokeAdder(p, referenceObject);
 									objectHandler.invokeReindexer(p, referenceObject, initialIndex);
-									// System.out.println(
-									// "Replaced " + value + " by " + referenceObject + " at index " + initialIndex);
 								}
-								else {
-									if (value instanceof AccessibleProxyObject) {
-										// Do it recursively
-										updateReferences(objectHandler.getModelFactory().getHandler(value), mappedObjects,
-												processedObjects);
-									}
+								else if (value instanceof AccessibleProxyObject) {
+									updateReferences(objectHandler.getModelFactory().getHandler(value), merge, processedObjects);
 								}
 							}
 						}

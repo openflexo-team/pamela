@@ -1,6 +1,7 @@
 package org.openflexo.pamela.test.updatewith5;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 
 import java.lang.reflect.Proxy;
@@ -12,7 +13,10 @@ import org.junit.Before;
 import org.junit.Test;
 import org.openflexo.pamela.AccessibleProxyObject;
 import org.openflexo.pamela.PamelaMetaModelLibrary;
+import org.openflexo.pamela.factory.EditingContextImpl;
 import org.openflexo.pamela.factory.PamelaModelFactory;
+import org.openflexo.pamela.undo.CompoundEdit;
+import org.openflexo.pamela.undo.UndoManager;
 
 /**
  * updateWith() between two versions of an object that refer to objects outside of them: plain Java objects that have no PAMELA handler
@@ -279,5 +283,86 @@ public class TestUpdateWithExternalReferences {
 		beta = slot("beta", null, y);
 		checkSlots(document(alpha, beta), document(slot("new", null, null), slot("beta", null, y), slot("alpha", null, x)), null, beta,
 				alpha);
+	}
+
+	/** PAMELA-D-16: moving one reference must leave the former target and its other users alone. */
+	@Test
+	public void redirectingOneOfTwoReferencesDoesNotEditTheirTarget() {
+		Resource shared = resource("old"), replacement = resource("new");
+		Slot first = slot("first", shared, null), second = slot("second", shared, null);
+		Document edited = document(first, second);
+
+		edited.updateWith(document(slot("first", replacement, null), slot("second", shared, null)));
+
+		assertSame(first, edited.getSlots().get(0));
+		assertSame(second, edited.getSlots().get(1));
+		assertSame(replacement, first.getResource());
+		assertSame(shared, second.getResource());
+		assertEquals("old", shared.getName());
+	}
+
+	@Test
+	public void equalTargetsAreDistinctReferences() {
+		EditingContextImpl context = new EditingContextImpl();
+		factory.setEditingContext(context);
+		Resource former = resource("same"), other = resource("same");
+		Slot edited = slot("slot", former, null);
+		Slot parsed = slot("slot", other, null);
+		UndoManager undo = context.createUndoManager();
+		CompoundEdit edit = undo.startRecording("redirect");
+		edited.updateWith(parsed);
+		undo.stopRecording(edit);
+		assertSame(other, edited.getResource());
+		undo.undo();
+		assertSame(former, edited.getResource());
+		undo.redo();
+		assertSame(other, edited.getResource());
+	}
+
+	@Test
+	public void aReferenceCanBeClearedAndRestored() {
+		Resource former = resource("old");
+		Slot edited = slot("slot", former, null);
+		edited.updateWith(slot("slot", null, null));
+		assertNull(edited.getResource());
+		edited.updateWith(slot("slot", former, null));
+		assertSame(former, edited.getResource());
+	}
+
+	@Test(timeout = 30000)
+	public void aSelfReferenceBecomesARingAndBack() {
+		Resource edited = ring("a", 1), parsed = ring("p", 2);
+		Resource added = parsed.getNext();
+		edited.updateWith(parsed);
+		assertEquals("p0", edited.getName());
+		assertSame(added, edited.getNext());
+		assertSame(edited, added.getNext());
+
+		edited.updateWith(ring("b", 1));
+		assertSame(edited, edited.getNext());
+		assertEquals("p1", added.getName());
+	}
+
+	/** The target may be matched after the objects referring to it. */
+	@Test
+	public void referencesConvergeOnTheSameEditedObject() {
+		Resource edited = resource("root"), parsed = resource("root");
+		Resource a = resource("alpha"), b = resource("beta");
+		Resource a2 = resource("alpha"), b2 = resource("beta");
+		edited.addToDependencies(a);
+		edited.addToDependencies(b);
+		parsed.addToDependencies(a2);
+		parsed.addToDependencies(b2);
+		edited.setNext(a);
+		parsed.setNext(b2);
+		a2.setNext(b2);
+
+		edited.updateWith(parsed);
+
+		assertSame(a, edited.getDependencies().get(0));
+		assertSame(b, edited.getDependencies().get(1));
+		assertSame(b, edited.getNext());
+		assertSame(b, a.getNext());
+		assertEquals("alpha", a.getName());
 	}
 }

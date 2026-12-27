@@ -1269,6 +1269,12 @@ public class ModelProperty<I> {
 		return !isDerived() && !isTransient();
 	}
 
+	/** A link to a model object whose identity matters independently of its contents (PAMELA-D-16, PAMELA-D-20). */
+	public boolean isSingleReference() {
+		return getCardinality() == Cardinality.SINGLE && getEmbedded() == null && getComplexEmbedded() == null
+				&& getAccessedEntity() != null && getCloningStrategy() != StrategyType.CLONE;
+	}
+
 	public StrategyType getCloningStrategy() {
 		if (cloningStrategy == null) {
 			if (isTransient()) {
