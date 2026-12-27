@@ -292,3 +292,25 @@ Tests: `OptimalAssignmentTest`, `TestUpdateWithWeightsAndIdentifiers`, `TestUpda
 **Limits.** A very small object that is renamed and modified in the same edit is taken for a new one. Several small objects alike, renamed
 together, may be exchanged. On 480 edits and undos of 19 units, 16 lose or exchange an object, all in the small concepts of
 `TestDrawRectangleScheme.fml`; none gives a wrong order. A single reference may still overwrite another object: PAMELA-D-16.
+
+### PAMELA-D-19 — Redoing a merge may put the added objects at the wrong place  ·  `DONE`
+
+**Symptom (found 2026-12-25, review of PAMELA-D-17).** After `updateWith`, an undo then a redo may leave a list in another order than the
+merge gave.
+
+**Verified.** By a probe of the review, on 3 000 random merges: the order after the redo is wrong 622 times (1 016 before PAMELA-D-17). The
+undo always gives the former list back. Example: `[dddd, aaaa]` merged to `[aaaa, cccc, dddd, bbbb]` is redone as `[aaaa, cccc, bbbb, dddd]`.
+In 21 of these runs, before and after PAMELA-D-17, a `CannotUndoException` is thrown; only one was looked at. Not tried in the FML editor.
+
+**How to reproduce.** Merge the lists of the example under an undo manager, undo, redo, read the list.
+
+**Cause.** A move is recorded as a removal and an addition. The removal remembers the old position for undo (PAMELA-D-8).
+The addition lost the destination twice: the handler did not pass it to the command, and `AddCommand.redo()` always appended.
+
+**Fixed (2026-12-27).** Record the index for moves and indexed additions. Redo calls the model adder as before, then restores
+the recorded position through the reindexer when the index is non-negative. Ordinary additions still append.
+
+**Checked.** `TestUpdateWithUndoRedo` (pamela-core) checks order and object identity over two undo/redo cycles. Its exhaustive
+case takes every ordered pair of different lists made from four distinct names without repetition, including the empty list:
+1 344 failures out of 4 160 before the fix, none afterwards. This is a separate sample from the random probe above.
+The 21 historical `CannotUndoException` cases were not reproduced. The FML editor was not tested.
