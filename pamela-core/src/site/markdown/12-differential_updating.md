@@ -18,7 +18,14 @@ Similarity between two objects is obtained as the result of the computation of t
  - distance between PAMELA objects is computed while computing distance between property values for all declared *ModelProperty*, with a ponderation specific to related *ModelProperty* (if type of *ModelProperty* refers to a *ModelEntity*, ponderation equals the number of *ModelProperty* of related type, otherwise ponderation values 1). This ponderation may be declared with `@Getter(distanceWeight = ...)`; with 0, the property is ignored by the distance (but still compared by `equalsObject()` and updated);
 - a property which has no value (or its default value) in both objects is ignored; a value against none is a difference.
 
-The objects of two lists are then matched as follows:
+A list of model references is resolved after the owned objects have been matched. For example, when a concept has properties
+`x` and `y`, changing its key from `x` to `y` keeps both declarations and redirects the key to the existing `y`.
+Targets outside the matching are taken by identity, even when their contents are equal. The new list determines the order.
+
+Use `@Embedded`, `@ComplexEmbedded` or `@CloningStrategy(StrategyType.CLONE)` for owned elements. By default, a list with
+a single-valued inverse also owns its elements. An explicit `REFERENCE` strategy overrides that default for a non-embedded list.
+
+The objects of two owned lists are matched as follows:
 
 - the matching retained is the one whose total distance is minimal for the whole list, whatever the properties that differ; the order of the lists only decides between matchings of equal distance;
 - two objects whose distance is over 0.5 are not matched: in doubt, an object is a new one;
